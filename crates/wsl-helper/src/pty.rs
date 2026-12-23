@@ -133,7 +133,7 @@ struct Session {
     cwd: GuestPosixPath,
     track_local_cwd: bool,
     last_cwd_check: Option<Instant>,
-    pending_cwd_check: bool,
+    cwd_due: Option<Instant>,
     master: OwnedFd,
     pidfd: OwnedFd,
     draining: bool,
@@ -219,7 +219,7 @@ impl Session {
                 cwd: cwd.clone(),
                 track_local_cwd,
                 last_cwd_check: None,
-                pending_cwd_check: false,
+                cwd_due: None,
                 master,
                 pidfd,
                 draining: false,
@@ -235,20 +235,25 @@ impl Session {
     }
 
     fn cwd_deadline(&self) -> Option<Instant> {
-        self.last_cwd_check
-            .filter(|_| self.pending_cwd_check && !self.draining)
-            .map(|t| t + Duration::from_millis(150))
+        self.cwd_due.filter(|_| !self.draining)
     }
 
     fn check_cwd(&mut self, activity: bool) -> Option<HelperEvent> {
         if !self.track_local_cwd || self.draining {
             return None;
         }
-        // 写入命令时 Shell 可能还没执行 cd。即便没有提示符，也留一次尾沿复查。
-        self.pending_cwd_check = activity;
         let now = Instant::now();
-        if self.cwd_deadline().is_some_and(|deadline| deadline > now) {
-            return None;
+        if activity {
+            // 每次 I/O 活动都从当前时刻起顺延 150ms 尾沿复查，避免前一次检查残留的节流窗口截断本次 cd。
+            self.cwd_due = Some(now + Duration::from_millis(150));
+            if self
+                .last_cwd_check
+                .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(150))
+            {
+                return None;
+            }
+        } else {
+            self.cwd_due = None;
         }
         self.last_cwd_check = Some(now);
         let target = fs::read_link(format!("/proc/{}/cwd", self.child.id())).ok()?;

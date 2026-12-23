@@ -945,7 +945,12 @@ fn cwd_change_after_silent_cd_then_no_idle_polling() {
         let frame = h
             .frames
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
+            .unwrap_or_else(|e| {
+                panic!(
+                    "等待 PtyCwdChanged 失败: {e:?}, 已收到输出: {:?}",
+                    String::from_utf8_lossy(&output)
+                )
+            });
         if frame.kind == FrameKind::PushEvent {
             assert_eq!(
                 frame.decode::<HelperEvent>().unwrap(),

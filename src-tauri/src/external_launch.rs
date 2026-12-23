@@ -152,17 +152,18 @@ fn explorer_arg(distro: &str, path: &str, is_dir: bool) -> io::Result<String> {
 
 pub fn show_in_explorer(distro: &str, path: &GuestPosixPath, is_dir: bool) -> io::Result<()> {
     let arg = explorer_arg(distro, path.as_str(), is_dir)?;
-    let mut cmd = Command::new(system_root().join("explorer.exe"));
     #[cfg(windows)]
-    cmd.raw_arg(arg);
+    {
+        let mut cmd = Command::new(system_root().join("explorer.exe"));
+        cmd.raw_arg(arg);
+        cmd.creation_flags(0x08000000);
+        cmd.current_dir(system_root()).spawn().map(|_| ())
+    }
     #[cfg(not(windows))]
     {
         let _ = arg;
-        return Err(io::ErrorKind::Unsupported.into());
+        Err(io::ErrorKind::Unsupported.into())
     }
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    cmd.current_dir(system_root()).spawn().map(|_| ())
 }
 
 fn web_url(input: &str) -> io::Result<Url> {
