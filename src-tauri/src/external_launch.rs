@@ -105,7 +105,7 @@ pub fn open_terminal(
     terminal(distro, dir, None, remote).spawn().map(|_| ())
 }
 
-fn explorer_arg(distro: &str, path: &str, is_dir: bool) -> io::Result<String> {
+fn windows_path(distro: &str, path: &str) -> io::Result<String> {
     if distro.contains(['"', '\\', '/'])
         || path.contains(['"', '\\'])
         || path.split('/').any(|s| matches!(s, "." | ".."))
@@ -115,23 +115,49 @@ fn explorer_arg(distro: &str, path: &str, is_dir: bool) -> io::Result<String> {
             "路径无法映射到资源管理器",
         ));
     }
-    let unc = format!(r"\\wsl.localhost\{}{}", distro, path.replace('/', r"\"));
-    Ok(if is_dir {
-        unc
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    // /mnt/<单字母盘符>(/...) 是 WSL drvfs 挂载的 Windows 盘符；经 \\wsl.localhost\...\mnt\<drive> 回环会被 Windows 拒绝访问，须还原为原生盘符路径。
+    if let Some((&"mnt", rest)) = segments.split_first()
+        && let Some((&drive, tail)) = rest.split_first()
+        && drive.len() == 1
+        && drive.as_bytes()[0].is_ascii_alphabetic()
+    {
+        let letter = drive.as_bytes()[0].to_ascii_uppercase() as char;
+        return Ok(if tail.is_empty() {
+            format!(r"{letter}:\")
+        } else {
+            format!(r"{letter}:\{}", tail.join(r"\"))
+        });
+    }
+    Ok(if segments.is_empty() {
+        format!(r"\\wsl.localhost\{distro}")
     } else {
-        format!(r#"/select,"{unc}""#)
+        format!(r"\\wsl.localhost\{distro}\{}", segments.join(r"\"))
+    })
+}
+
+fn explorer_arg(distro: &str, path: &str, is_dir: bool) -> io::Result<String> {
+    let win_path = windows_path(distro, path)?;
+    Ok(if is_dir {
+        // 盘符根目录如 E:\ 末尾带反斜杠，不包双引号以避免 Windows 命令行把 \" 误解析为转义引号。
+        if win_path.ends_with('\\') {
+            win_path
+        } else {
+            format!(r#""{win_path}""#)
+        }
+    } else {
+        format!(r#"/select,"{win_path}""#)
     })
 }
 
 pub fn show_in_explorer(distro: &str, path: &GuestPosixPath, is_dir: bool) -> io::Result<()> {
     let arg = explorer_arg(distro, path.as_str(), is_dir)?;
     let mut cmd = Command::new(system_root().join("explorer.exe"));
-    if is_dir {
-        cmd.arg(arg);
-    } else {
-        #[cfg(windows)]
-        cmd.raw_arg(arg);
-        #[cfg(not(windows))]
+    #[cfg(windows)]
+    cmd.raw_arg(arg);
+    #[cfg(not(windows))]
+    {
+        let _ = arg;
         return Err(io::ErrorKind::Unsupported.into());
     }
     #[cfg(windows)]
@@ -245,14 +271,32 @@ mod tests {
     }
 
     #[test]
-    fn explorer_preserves_spaces_and_rejects_embedded_quotes() {
+    fn explorer_preserves_spaces_maps_mnt_drives_and_rejects_embedded_quotes() {
         assert_eq!(
-            explorer_arg("My WSL", "/a b", true).unwrap(),
-            r"\\wsl.localhost\My WSL\a b"
+            explorer_arg("My WSL", "/", true).unwrap(),
+            r#""\\wsl.localhost\My WSL""#
+        );
+        assert_eq!(
+            explorer_arg("My WSL", "/a b,c/", true).unwrap(),
+            r#""\\wsl.localhost\My WSL\a b,c""#
         );
         assert_eq!(
             explorer_arg("My WSL", "/a b/c.txt", false).unwrap(),
             r#"/select,"\\wsl.localhost\My WSL\a b\c.txt""#
+        );
+        assert_eq!(explorer_arg("My WSL", "/mnt/e", true).unwrap(), r"E:\");
+        assert_eq!(
+            explorer_arg("My WSL", "/mnt/e/workspace/lightty", true).unwrap(),
+            r#""E:\workspace\lightty""#
+        );
+        assert_eq!(
+            explorer_arg("My WSL", "/mnt/d/Desktop/a b.txt", false).unwrap(),
+            r#"/select,"D:\Desktop\a b.txt""#
+        );
+        // /mnt/wsl 等多字符目录不是 Windows 盘符，应保持 UNC 路径。
+        assert_eq!(
+            explorer_arg("My WSL", "/mnt/wsl/docker", true).unwrap(),
+            r#""\\wsl.localhost\My WSL\mnt\wsl\docker""#
         );
         assert!(explorer_arg("U", "/a\"b", false).is_err());
     }

@@ -59,7 +59,10 @@ function TreeMenu({
       </button>
     );
   }
-  const unc = "\\\\wsl.localhost\\" + store.ready!.distro + path.replaceAll("/", "\\");
+  const mntMatch = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/.exec(path);
+  const unc = mntMatch
+    ? `${mntMatch[1].toUpperCase()}:\\${(mntMatch[2] ?? "").replaceAll("/", "\\")}`
+    : "\\\\wsl.localhost\\" + store.ready!.distro + path.replaceAll("/", "\\");
   return (
     <div
       className="menu"
