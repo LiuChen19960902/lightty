@@ -1,0 +1,546 @@
+use serde::{Deserialize, Serialize};
+
+fn pty_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    std::num::NonZeroU32::deserialize(d).map(std::num::NonZeroU32::get)
+}
+
+mod timestamp {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Decimal(String),
+        Signed(i64),
+        Unsigned(u64),
+    }
+
+    impl Wire {
+        fn parse<E: Error>(self) -> Result<i128, E> {
+            match self {
+                Self::Decimal(s) => s.parse().map_err(E::custom),
+                Self::Signed(n) => Ok(n.into()),
+                Self::Unsigned(n) => Ok(n.into()),
+            }
+        }
+    }
+
+    pub fn serialize<S: Serializer>(n: &i128, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(n)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i128, D::Error> {
+        Wire::deserialize(d)?.parse()
+    }
+
+    pub mod optional {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(
+            n: &Option<i128>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match n {
+                Some(n) => super::serialize(n, serializer),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<i128>, D::Error> {
+            Option::<Wire>::deserialize(d)?.map(Wire::parse).transpose()
+        }
+    }
+}
+
+/// 经校验的 Linux 绝对路径，保证以 '/' 开头且不含 '\0' 字节。
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct GuestPosixPath(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryKind {
+    File,
+    Directory,
+    SymlinkFile,
+    SymlinkDirectory,
+    BrokenSymlink,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DirEntryItem {
+    pub name: String,
+    pub path: GuestPosixPath,
+    pub kind: EntryKind,
+    pub size: u64,
+    #[serde(with = "timestamp")]
+    pub mtime_ns: i128,
+    pub readonly: bool,
+    pub is_hidden: bool,
+    pub symlink_target: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineEnding {
+    Lf,
+    Crlf,
+    Mixed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TextLoadOutcome {
+    Utf8 {
+        content: String,
+        line_ending: LineEnding,
+        has_bom: bool,
+        size: u64,
+        #[serde(with = "timestamp")]
+        mtime_ns: i128,
+        mode: u32,
+        readonly: bool,
+    },
+    LossyNonUtf8 {
+        preview_content: String,
+        detected_hint: String,
+        size: u64,
+        #[serde(with = "timestamp")]
+        mtime_ns: i128,
+    },
+    Binary {
+        size: u64,
+        #[serde(with = "timestamp")]
+        mtime_ns: i128,
+    },
+    TooLarge {
+        size: u64,
+        limit_bytes: u64,
+        #[serde(with = "timestamp")]
+        mtime_ns: i128,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum HelperRequest {
+    ListSshHosts,
+    PtySpawn {
+        #[serde(default)]
+        remote: Option<crate::PtyRemote>,
+        cwd: Option<GuestPosixPath>,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        xpixel: u16,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ypixel: u16,
+    },
+    PtyResize {
+        #[serde(deserialize_with = "pty_id")]
+        pty_id: u32,
+        cols: u16,
+        rows: u16,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        xpixel: u16,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        ypixel: u16,
+    },
+    PtyClose {
+        #[serde(deserialize_with = "pty_id")]
+        pty_id: u32,
+    },
+    GetEnvInfo,
+    ListDir {
+        path: GuestPosixPath,
+        include_hidden: bool,
+    },
+    StatPath {
+        path: GuestPosixPath,
+    },
+    ReadTextFile {
+        path: GuestPosixPath,
+        #[serde(default = "default_editable_bytes")]
+        max_editable_bytes: u64,
+    },
+    WriteTextFile {
+        path: GuestPosixPath,
+        content: String,
+        line_ending: LineEnding,
+        has_bom: bool,
+        #[serde(default, with = "timestamp::optional")]
+        expected_mtime_ns: Option<i128>,
+        expected_size: Option<u64>,
+        force_overwrite: bool,
+    },
+    CreateEntry {
+        path: GuestPosixPath,
+        is_dir: bool,
+    },
+    RenameEntry {
+        from: GuestPosixPath,
+        to: GuestPosixPath,
+    },
+    DeleteEntry {
+        path: GuestPosixPath,
+        recursive: bool,
+    },
+    /// 幂等集合调和：使当前 NonRecursive inotify 监控集合精确收敛为 dirs。
+    SyncWatches {
+        dirs: Vec<GuestPosixPath>,
+    },
+    /// 校验预览边界后开启 64KiB StreamChunk 字节流下发。
+    OpenPreviewStream {
+        preview_root: GuestPosixPath,
+        relative_path: String,
+    },
+    /// 查询目录所在 Git 仓库的分支与变更列表（非仓库时返回 is_repo=false）。
+    GitStatus {
+        path: GuestPosixPath,
+    },
+    /// 读取单个文件的统一格式 Git Diff（支持暂存、工作区及未跟踪文件）。
+    GitDiff {
+        repo_root: GuestPosixPath,
+        rel_path: String,
+        #[serde(default)]
+        staged: bool,
+        #[serde(default)]
+        untracked: bool,
+    },
+    /// 将宿主机剪贴板或拖放的二进制图片暂存为临时文件，供终端与 herdr 识别。
+    StageTempFile {
+        ext: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        data: Vec<u8>,
+    },
+    /// 获取或增量刷新 AI Agent 行为审计摘要（剥离大体积工具参数正文）。
+    UsageAuditSummary {
+        #[serde(default)]
+        force_refresh: bool,
+    },
+    /// 查询单条工具调用的完整参数详情。
+    UsageAuditToolDetail {
+        id: String,
+    },
+    /// 在全部工具调用（含完整参数）中执行全文检索，返回匹配的 ID 列表。
+    UsageAuditSearch {
+        query: String,
+    },
+    /// 获取或增量刷新 Root Token 用量与缓存冷却快照。
+    UsageRootTokens {
+        #[serde(default)]
+        force_refresh: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HelperError {
+    NotFound {
+        path: String,
+    },
+    PermissionDenied {
+        path: String,
+    },
+    AlreadyExists {
+        path: String,
+    },
+    PreviewAccessForbidden {
+        reason: String,
+    },
+    WriteConflict {
+        #[serde(with = "timestamp")]
+        current_mtime_ns: i128,
+        current_size: u64,
+    },
+    Io {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum HelperEvent {
+    PtyCwdChanged {
+        #[serde(deserialize_with = "pty_id")]
+        pty_id: u32,
+        cwd: GuestPosixPath,
+    },
+    PtyExited {
+        #[serde(deserialize_with = "pty_id")]
+        pty_id: u32,
+        exit_code: Option<i32>,
+        signal: Option<i32>,
+    },
+    FsChanged {
+        dirs: Vec<GuestPosixPath>,
+        paths: Vec<GuestPosixPath>,
+    },
+    HerdrFocusChanged {
+        cwd: GuestPosixPath,
+        workspace_label: Option<String>,
+    },
+}
+
+pub const DEFAULT_EDITABLE_BYTES: u64 = 5 * 1024 * 1024;
+pub const MAX_STAGED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+fn is_zero(value: &u16) -> bool {
+    *value == 0
+}
+
+fn default_editable_bytes() -> u64 {
+    DEFAULT_EDITABLE_BYTES
+}
+
+impl TryFrom<String> for GuestPosixPath {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if !value.starts_with('/') || value.contains('\0') {
+            return Err("需要不含 NUL 的 Linux 绝对路径");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl TryFrom<&str> for GuestPosixPath {
+    type Error = &'static str;
+
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.to_owned().try_into()
+    }
+}
+
+impl GuestPosixPath {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for GuestPosixPath {
+    fn as_ref(&self) -> &std::path::Path {
+        std::path::Path::new(&self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvInfo {
+    pub uid: u32,
+    pub home: GuestPosixPath,
+    pub default_root: GuestPosixPath,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteOutcome {
+    pub size: u64,
+    #[serde(with = "timestamp")]
+    pub mtime_ns: i128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitChangeItem {
+    pub path: GuestPosixPath,
+    pub rel_path: String,
+    pub index_status: String,
+    pub worktree_status: String,
+    pub old_rel_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitStatusOutcome {
+    pub is_repo: bool,
+    pub repo_root: Option<GuestPosixPath>,
+    pub branch: Option<String>,
+    pub entries: Vec<GitChangeItem>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitDiffOutcome {
+    pub diff: String,
+    pub is_binary: bool,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum HelperResponse {
+    SshHosts {
+        hosts: Vec<crate::SshHostInfo>,
+        mosh_available: bool,
+    },
+    PtySpawned {
+        #[serde(deserialize_with = "pty_id")]
+        pty_id: u32,
+        shell: String,
+        cwd: GuestPosixPath,
+    },
+    EnvInfo(EnvInfo),
+    DirList {
+        entries: Vec<DirEntryItem>,
+    },
+    Stat {
+        entry: Option<DirEntryItem>,
+    },
+    TextLoaded(TextLoadOutcome),
+    TextWritten(WriteOutcome),
+    Ack,
+    StreamOpened {
+        size: u64,
+        mime_hint: Option<String>,
+    },
+    GitStatus(GitStatusOutcome),
+    GitDiff(GitDiffOutcome),
+    TempFileStaged {
+        path: GuestPosixPath,
+    },
+    /// 用量看板等大体积 JSON 载荷（超出单帧上限时自动通过流式附件下发）。
+    JsonPayload {
+        json: String,
+    },
+    Error(HelperError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_messages_roundtrip_with_nonzero_ids() {
+        fn check<T: Serialize + serde::de::DeserializeOwned + Eq + std::fmt::Debug>(value: T) {
+            let mut json = serde_json::to_value(&value).unwrap();
+            assert_eq!(serde_json::from_value::<T>(json.clone()).unwrap(), value);
+            if let Some(id) = json.get_mut("pty_id") {
+                *id = 0.into();
+                assert!(serde_json::from_value::<T>(json).is_err());
+            }
+        }
+        let cwd = GuestPosixPath::try_from("/workspace").unwrap();
+        check(HelperRequest::PtySpawn {
+            remote: None,
+            cwd: Some(cwd.clone()),
+            cols: 90,
+            rows: 25,
+            xpixel: 900,
+            ypixel: 500,
+        });
+        check(HelperRequest::PtySpawn {
+            remote: None,
+            cwd: None,
+            cols: 80,
+            rows: 24,
+            xpixel: 0,
+            ypixel: 0,
+        });
+        check(HelperRequest::PtyResize {
+            pty_id: 1,
+            cols: 120,
+            rows: 30,
+            xpixel: 1080,
+            ypixel: 600,
+        });
+        check(HelperRequest::StageTempFile {
+            ext: "png".into(),
+            data: vec![],
+        });
+        check(HelperResponse::TempFileStaged {
+            path: GuestPosixPath::try_from("/tmp/lightty-0/clipboard/a.png").unwrap(),
+        });
+        check(HelperRequest::PtyClose { pty_id: 1 });
+        check(HelperEvent::PtyCwdChanged {
+            pty_id: 1,
+            cwd: cwd.clone(),
+        });
+        check(HelperResponse::PtySpawned {
+            pty_id: 1,
+            shell: "/bin/bash".into(),
+            cwd,
+        });
+        check(HelperEvent::PtyExited {
+            pty_id: 1,
+            exit_code: Some(3),
+            signal: None,
+        });
+        check(HelperEvent::PtyExited {
+            pty_id: 1,
+            exit_code: None,
+            signal: Some(1),
+        });
+        check(HelperEvent::HerdrFocusChanged {
+            cwd: GuestPosixPath::try_from("/workspace").unwrap(),
+            workspace_label: Some("workspace".into()),
+        });
+        check(HelperEvent::HerdrFocusChanged {
+            cwd: GuestPosixPath::try_from("/").unwrap(),
+            workspace_label: None,
+        });
+    }
+
+    #[test]
+    fn posix_paths_are_checked_at_both_boundaries() {
+        for bad in ["", "x", "C:\\a", "/abc\0def", "\0/"] {
+            assert!(GuestPosixPath::try_from(bad).is_err());
+            let json = serde_json::json!({"op":"stat_path","path":bad});
+            assert!(serde_json::from_value::<HelperRequest>(json).is_err());
+        }
+        for path in ["/", "/workspace", "//a/../b", "/含 空格/😀\n"] {
+            let guest = GuestPosixPath::try_from(path).unwrap();
+            assert_eq!(serde_json::to_value(&guest).unwrap(), path);
+            assert_eq!(guest.as_str(), path);
+        }
+    }
+
+    #[test]
+    fn read_defaults_to_five_mib() {
+        let req: HelperRequest =
+            serde_json::from_str(r#"{"op":"read_text_file","path":"/a"}"#).unwrap();
+        assert!(matches!(
+            req,
+            HelperRequest::ReadTextFile {
+                max_editable_bytes: 5_242_880,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn tagged_responses_roundtrip_without_timestamp_rounding() {
+        let path = GuestPosixPath::try_from("/").unwrap();
+        let time = 1_800_000_000_000_000_001;
+        let values = [
+            HelperResponse::EnvInfo(EnvInfo {
+                uid: 0,
+                home: path.clone(),
+                default_root: path,
+            }),
+            HelperResponse::Stat { entry: None },
+            HelperResponse::DirList { entries: vec![] },
+            HelperResponse::TextWritten(WriteOutcome {
+                size: 10,
+                mtime_ns: time,
+            }),
+            HelperResponse::TextLoaded(TextLoadOutcome::Binary {
+                size: 1,
+                mtime_ns: -22,
+            }),
+            HelperResponse::StreamOpened {
+                size: 0,
+                mime_hint: None,
+            },
+            HelperResponse::Ack,
+            HelperResponse::Error(HelperError::WriteConflict {
+                current_size: 1,
+                current_mtime_ns: time,
+            }),
+        ];
+        for value in values {
+            let json = serde_json::to_vec(&value).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<HelperResponse>(&json).unwrap(),
+                value
+            );
+        }
+    }
+}

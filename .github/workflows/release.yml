@@ -1,0 +1,92 @@
+name: Release Windows Portable
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Build Portable lightty.exe (x86_64-pc-windows-msvc)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install Rust toolchain & cross targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,x86_64-pc-windows-msvc
+
+      - name: Install Linux cross-compile dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang lld llvm musl-tools
+
+      - name: Cache Cargo & xwin
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cache/xwin
+          key: release-${{ runner.os }}-xwin-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-${{ runner.os }}-xwin-
+
+      - name: Setup cargo-xwin
+        run: |
+          if ! command -v cargo-xwin >/dev/null; then
+            curl -fsSL -o /tmp/cargo-xwin.tar.gz \
+              https://github.com/rust-cross/cargo-xwin/releases/download/v0.25.0/cargo-xwin-v0.25.0.x86_64-unknown-linux-musl.tar.gz
+            echo '0f09f9df77889309550cf868f38172b3adc103f6509078c1130c145fc3016a85  /tmp/cargo-xwin.tar.gz' | sha256sum -c -
+            tar -xzf /tmp/cargo-xwin.tar.gz -C /tmp cargo-xwin
+            install -Dm755 /tmp/cargo-xwin "$HOME/.cargo/bin/cargo-xwin"
+          fi
+          XWIN_CACHE_DIR="$HOME/.cache/xwin" cargo xwin cache xwin
+
+      - name: Build portable Windows executable
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: XWIN_CACHE_DIR="$HOME/.cache/xwin" bash scripts/build-windows.sh
+
+      - name: Package release assets
+        run: |
+          mkdir -p release-assets
+          cp dist-win/lightty.exe release-assets/lightty-x86_64-windows-portable.exe
+          (cd release-assets && sha256sum lightty-x86_64-windows-portable.exe > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lightty-windows-x86_64
+          path: release-assets/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/lightty-x86_64-windows-portable.exe
+            release-assets/SHA256SUMS.txt

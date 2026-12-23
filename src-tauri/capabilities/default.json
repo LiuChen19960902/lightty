@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "仅授予主窗口的应用源访问助手和监听变更事件的权限。",
+  "local": true,
+  "remote": { "urls": ["http://tauri.localhost/**"] },
+  "windows": ["main"],
+  "permissions": ["allow-gateway", "core:window:default", "core:event:allow-listen", "core:event:allow-unlisten"]
+}

@@ -1,0 +1,211 @@
+import type { Text } from "@codemirror/state";
+
+export interface Distro {
+  guid: string;
+  name: string;
+  version: number;
+  default_uid: number;
+  is_default: boolean;
+  is_system_distro: boolean;
+  running: boolean;
+}
+export interface EnvInfo {
+  uid: number;
+  home: string;
+  default_root: string;
+}
+export type Ready = {
+  kind: "Ready";
+  distro: string;
+  envInfo: EnvInfo;
+  spaces: ProjectSpace[];
+  space: ProjectSpace;
+};
+export type DistroSessionState =
+  | { kind: "Idle" | "Discovering" | "NoDistros" }
+  | { kind: "AllStopped"; distros: Distro[] }
+  | { kind: "Connecting"; distro: string; isBooting: boolean }
+  | Ready
+  | { kind: "Error"; distro?: string; message: string };
+
+export type EntryKind =
+  "directory" | "symlink_directory" | "file" | "symlink_file" | "broken_symlink" | "other";
+export interface Stamp {
+  size: number;
+  mtime_ns: string;
+}
+export interface DirEntryItem extends Stamp {
+  path: string;
+  name: string;
+  kind: EntryKind;
+  readonly: boolean;
+  is_hidden: boolean;
+  symlink_target: string | null;
+}
+export interface DirCacheEntry {
+  status: "loading" | "loaded" | "error";
+  entries: DirEntryItem[];
+  error?: string;
+}
+export type VisibleTreeRow =
+  { depth: number; path: string; entry: DirEntryItem } | { depth: number; path: string; message: string };
+export type LineEnding = "lf" | "crlf" | "mixed";
+export type TextMetadata = Stamp &
+  (
+    | { status: "utf8"; line_ending: LineEnding; has_bom: boolean; mode: number; readonly: boolean }
+    | { status: "lossy_non_utf8"; detected_hint: string }
+    | { status: "binary" }
+    | { status: "too_large"; limit_bytes: number }
+  );
+export type TextLoad = TextMetadata &
+  (
+    | { status: "utf8"; content: string }
+    | { status: "lossy_non_utf8"; preview_content: string }
+    | { status: "binary" | "too_large" }
+  );
+export type PreviewKind = "html" | "svg" | "image" | "markdown";
+export type PreviewSession = { token: string; url: string; preview_root: string };
+export type ViewMode = "edit" | "split" | "preview";
+export type TabId = number;
+export interface GitChangeItem {
+  path: string;
+  rel_path: string;
+  index_status: string;
+  worktree_status: string;
+  old_rel_path: string | null;
+}
+export interface GitStatusData {
+  is_repo: boolean;
+  repo_root: string | null;
+  branch: string | null;
+  entries: GitChangeItem[];
+  truncated: boolean;
+}
+export interface DiffData {
+  repoRoot: string;
+  relPath: string;
+  staged: boolean;
+  untracked: boolean;
+  status: string;
+  diff: string;
+  isBinary: boolean;
+  truncated: boolean;
+  loading: boolean;
+  error?: string;
+  layout: "unified" | "split";
+}
+export interface ServicePreviewData {
+  url: string;
+  nonce: number;
+}
+export interface Tab {
+  target: string;
+  id: TabId;
+  path: string;
+  meta: TextMetadata;
+  text: Text;
+  saved: Text;
+  ending: LineEnding;
+  isDirty: boolean;
+  hasDiskConflict: boolean;
+  saving: boolean;
+  generation: number;
+  rev: number;
+  mode: ViewMode;
+  preview?: PreviewKind;
+  diff?: DiffData;
+  service?: ServicePreviewData;
+}
+
+export type FsChanged = { distro: string; event: "fs_changed"; dirs: string[]; paths: string[] };
+export type HerdrFocusChanged = {
+  distro: string;
+  event: "herdr_focus_changed";
+  cwd: string;
+  workspace_label: string | null;
+};
+export type PtyInfo = { pty_id: number; cwd: string; shell: string };
+export type PtyCwdChanged = { distro: string; event: "pty_cwd_changed"; pty_id: number; cwd: string };
+export type PtyExited = {
+  event: "pty_exited";
+  distro: string;
+  pty_id: number;
+  exit_code: number | null;
+  signal: number | null;
+};
+export type Remote = { host: string; transport: "mosh" | "ssh" };
+export type SshHost = { alias: string; user: string | null; port: number | null };
+export type RemoteConnection =
+  { kind: "connecting" } | { kind: "offline"; reason: string } | { kind: "online"; env: EnvInfo };
+export type TerminalTab = {
+  remote?: Remote & { tmux_session: string | null };
+  defaultCwd?: boolean;
+  attention?: boolean;
+  id: number;
+  cwd: string;
+  title: string;
+  state: { kind: "starting" } | { kind: "live"; info: PtyInfo } | { kind: "exited"; reason: string };
+};
+
+export interface ProjectSpace {
+  target: string;
+  remote?: Remote;
+  defaultRoot?: boolean;
+  id: number;
+  name: string;
+  rootPath: string;
+  activated: boolean;
+  cache: Map<string, DirCacheEntry>;
+  expandedDirs: Set<string>;
+  rows: VisibleTreeRow[];
+  selected?: DirEntryItem;
+  treeOffset: number;
+  showHidden: boolean;
+  followFocus: boolean;
+  sidebarView: "files" | "git";
+  gitStatus?: GitStatusData;
+  gitLoading: boolean;
+  gitError?: string;
+  sidebarCollapsed: boolean;
+  tabs: Tab[];
+  activeId?: number;
+  openSequence: number;
+  inspectorCollapsed: boolean;
+  terminals: TerminalTab[];
+  activeTerminalId?: number;
+}
+
+export interface Operations {
+  list_ssh_hosts: [Record<string, never>, { result: "ssh_hosts"; hosts: SshHost[]; mosh_available: boolean }];
+  list_dir: [{ path: string; include_hidden: boolean }, { result: "dir_list"; entries: DirEntryItem[] }];
+  stat_path: [{ path: string }, { result: "stat"; entry: DirEntryItem | null }];
+  read_text_file: [{ path: string }, { result: "text_loaded" } & TextLoad];
+  write_text_file: [
+    {
+      path: string;
+      content: string;
+      line_ending: LineEnding;
+      has_bom: boolean;
+      expected_size: number;
+      expected_mtime_ns: string;
+      force_overwrite: boolean;
+    },
+    { result: "text_written" } & Stamp,
+  ];
+  sync_watches: [{ dirs: string[] }, Ack];
+  create_entry: [{ path: string; is_dir: boolean }, Ack];
+  rename_entry: [{ from: string; to: string }, Ack];
+  delete_entry: [{ path: string; recursive: boolean }, Ack];
+  git_status: [{ path: string }, { result: "git_status" } & GitStatusData];
+  git_diff: [
+    { repo_root: string; rel_path: string; staged: boolean; untracked: boolean },
+    { result: "git_diff"; diff: string; is_binary: boolean; truncated: boolean },
+  ];
+}
+type Ack = { result: "ack" };
+export type HelperFailure = { result: "error" } & (
+  | { kind: "write_conflict"; current_size: number; current_mtime_ns: string }
+  | { kind: "already_exists" | "not_found" | "permission_denied"; path: string }
+  | { kind: "io"; message: string }
+  | { kind: "preview_access_forbidden"; reason: string }
+);

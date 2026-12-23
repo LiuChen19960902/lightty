@@ -1,0 +1,412 @@
+/* Apple Light Mode — high-contrast, crisp alabaster & pure-white elevation system */
+
+:root {
+  color-scheme: light;
+
+  /* Surface hierarchy (Apple HIG Light) */
+  --bg-window: #f5f7fa;
+  --bg-window-solid: #f3f5f8;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f7f9fc;
+  --bg-surface-active: #edf1f7;
+  --bg-elevated: #ffffff;
+  --bg-code: #f6f8fb;
+  --bg-pill-track: rgba(15, 23, 42, 0.065);
+  --bg-pill-thumb: #ffffff;
+
+  /* Crisp borders & subtle elevation shadows */
+  --border-subtle: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.045), 0 0 0 1px rgba(15, 23, 42, 0.03);
+  --shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.08);
+
+  /* Typography */
+  --font-sans: "SF Pro Display", "SF Pro Text", "Segoe UI Variable Display", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+
+  /* High-legibility ink hierarchy */
+  --text-primary: #111827;
+  --text-secondary: #475569;
+  --text-tertiary: #64748b;
+
+  /* Semantic Apple Light palette (deep inks on soft tints) */
+  --blue: #007aff;
+  --blue-ink: #0058c6;
+  --blue-soft: rgba(0, 122, 255, 0.11);
+  --green: #16a34a;
+  --green-ink: #15803d;
+  --green-soft: rgba(22, 163, 74, 0.12);
+  --amber: #d97706;
+  --amber-ink: #b45309;
+  --amber-soft: rgba(245, 158, 11, 0.14);
+  --red: #dc2626;
+  --red-ink: #b91c1c;
+  --red-soft: rgba(220, 38, 38, 0.11);
+  --purple: #9333ea;
+  --purple-ink: #7e22ce;
+  --teal: #0284c7;
+
+  /* Unified Motion System — ONE language across the entire app */
+  --ease-snappy: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-soft: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  --dur-press: 110ms;
+  --dur-fast: 180ms;
+  --dur-normal: 250ms;
+  --dur-panel: 300ms;
+
+  /* Radii */
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-pill: 999px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-window);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono {
+  font-family: var(--font-mono);
+}
+
+.selectable {
+  user-select: text;
+}
+
+/* Native frameless dragging */
+.drag-region {
+  --app-region: drag;
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  --app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* Tactile icon button */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-press) var(--ease-snappy),
+    color var(--dur-press) var(--ease-snappy),
+    border-color var(--dur-press) var(--ease-snappy),
+    transform var(--dur-press) var(--ease-snappy);
+}
+
+.icon-btn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-primary);
+}
+
+.icon-btn:active {
+  transform: scale(0.92);
+  background: rgba(15, 23, 42, 0.1);
+}
+
+.icon-btn.is-active {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  border-color: rgba(0, 122, 255, 0.28);
+}
+
+.icon-btn:focus-visible,
+.seg-btn:focus-visible,
+.pill-btn:focus-visible {
+  outline: 2px solid rgba(0, 122, 255, 0.55);
+  outline-offset: 1px;
+}
+
+.icon-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform var(--dur-normal) var(--ease-snappy);
+}
+
+/* Apple Light Segmented Control with crisp elevated white sliding thumb */
+.segmented {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--r-pill);
+  background: var(--bg-pill-track);
+  border: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.segmented-thumb {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  height: calc(100% - 4px);
+  border-radius: var(--r-pill);
+  background: var(--bg-pill-thumb);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.13), 0 0.5px 1px rgba(15, 23, 42, 0.08);
+  pointer-events: none;
+  will-change: transform, width;
+  transition:
+    transform var(--dur-normal) var(--ease-snappy),
+    width var(--dur-normal) var(--ease-snappy);
+}
+
+.seg-btn {
+  position: relative;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 550;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color var(--dur-fast) var(--ease-snappy),
+    transform var(--dur-press) var(--ease-snappy);
+}
+
+.seg-btn:hover {
+  color: var(--text-primary);
+}
+
+.seg-btn:active {
+  transform: scale(0.95);
+}
+
+.seg-btn.is-active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Status breathing indicator */
+.status-dot {
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--green);
+  transition: background-color var(--dur-normal) var(--ease-snappy);
+}
+
+.status-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+.status-dot.is-safe {
+  background: #22c55e;
+  color: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+}
+
+.status-dot.is-warn {
+  background: #f59e0b;
+  color: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2);
+}
+
+.status-dot.is-danger {
+  background: #ef4444;
+  color: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.22);
+}
+
+.status-dot.is-danger::after {
+  animation: pulse-ring 2.2s var(--ease-soft) infinite;
+}
+
+@keyframes pulse-ring {
+  0% { opacity: 0.45; transform: scale(0.8); }
+  70% { opacity: 0; transform: scale(2.1); }
+  100% { opacity: 0; transform: scale(2.1); }
+}
+
+/* Top hairline refresh indicator */
+.refresh-hairline {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--dur-fast) var(--ease-snappy);
+  z-index: 50;
+}
+
+.refresh-hairline.is-loading {
+  opacity: 1;
+}
+
+.refresh-hairline::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -40%;
+  width: 40%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, var(--blue), #38bdf8, transparent);
+  animation: sweep 1.1s var(--ease-soft) infinite;
+}
+
+@keyframes sweep {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(350%); }
+}
+
+/* High-contrast light badges */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.badge-high {
+  background: var(--red-soft);
+  color: var(--red-ink);
+  border: 1px solid rgba(220, 38, 38, 0.24);
+}
+
+.badge-medium {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border: 1px solid rgba(217, 119, 6, 0.26);
+}
+
+.badge-low {
+  background: var(--blue-soft);
+  color: var(--blue-ink);
+  border: 1px solid rgba(0, 122, 255, 0.24);
+}
+
+.badge-safe {
+  background: var(--green-soft);
+  color: var(--green-ink);
+  border: 1px solid rgba(22, 163, 74, 0.26);
+}
+
+.badge-neutral {
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--text-secondary);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+}
+
+/* Clean Light scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.16);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.3);
+}
+
+/* Crisp macOS HUD toast */
+.toast {
+  position: fixed;
+  bottom: 14px;
+  left: 50%;
+  transform: translate(-50%, 14px) scale(0.96);
+  opacity: 0;
+  pointer-events: none;
+  padding: 6px 13px;
+  border-radius: var(--r-pill);
+  background: rgba(17, 24, 39, 0.92);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.22);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 200;
+  transition:
+    transform var(--dur-normal) var(--ease-snappy),
+    opacity var(--dur-fast) var(--ease-snappy);
+}
+
+.toast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+}
+
+/* Respect system Reduce Motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 60ms !important;
+  }
+}
+
+html[data-reduce-motion="true"] *,
+html[data-reduce-motion="true"] *::before,
+html[data-reduce-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 60ms !important;
+}
