@@ -918,9 +918,27 @@ fn cwd_change_after_silent_cd_then_no_idle_polling() {
     let dir = temp();
     let dest = dir.path().join("项目 A");
     fs::create_dir(&dest).unwrap();
-    let mut h = Client::new();
+    let mut cmd = Command::new(BIN);
+    cmd.env("HERDR_CONFIG_PATH", "/nonexistent/lightty-test/config.toml")
+        .env("HOME", dir.path());
+    let mut h = Client::start(cmd);
     let (id, _) = h.spawn_pty(dir.path());
-    h.input(id, "unset HISTFILE; stty -echo; printf 'Start%s\\n' Here; sleep 0.05; cd '项目 A'; read -r done\n".as_bytes());
+    // 先等待登录 Shell 启动完成，避免 CI 共享主机上 profile 初始化拖慢首次命令超出 150ms 尾沿复查窗口。
+    h.input(id, b"unset HISTFILE; stty -echo; printf 'Ready%s\\n' Shell\n");
+    let mut boot = Vec::new();
+    let boot_deadline = Instant::now() + WAIT;
+    while !String::from_utf8_lossy(&boot).contains("ReadyShell") {
+        let frame = h
+            .frames
+            .recv_timeout(boot_deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        assert_eq!((frame.kind, frame.req_id), (FrameKind::PtyData, id));
+        boot.extend(frame.payload);
+    }
+    h.input(
+        id,
+        "printf 'Start%s\\n' Here; sleep 0.05; cd '项目 A'; read -r done\n".as_bytes(),
+    );
     let mut output = Vec::new();
     let deadline = Instant::now() + WAIT;
     loop {
