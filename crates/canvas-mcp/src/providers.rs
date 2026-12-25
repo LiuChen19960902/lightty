@@ -30,6 +30,56 @@ fn local_config_path() -> PathBuf {
     home_dir().join(".config/lightty/config.json")
 }
 
+/// Resolves the default generation provider for a specific media kind (`image` or `video`).
+pub fn resolve_default_provider_for_kind(media_kind: &str) -> String {
+    if media_kind == "video" {
+        if let Ok(v) = env::var("LIGHTTY_CANVAS_DEFAULT_VIDEO_PROVIDER") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_owned();
+            }
+        }
+        let local_cfg = load_json_safe(&local_config_path());
+        if let Some(v) = local_cfg
+            .get("canvasDefaultVideoProvider")
+            .or_else(|| local_cfg.get("canvas_default_video_provider"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return v.to_owned();
+        }
+        let providers_cfg = load_json_safe(&providers_config_path());
+        if let Some(v) = providers_cfg
+            .get("default_video_provider")
+            .or_else(|| providers_cfg.get("defaultVideoProvider"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return v.to_owned();
+        }
+        if let Some(api_providers) = providers_cfg
+            .get("api_providers")
+            .and_then(Value::as_object)
+        {
+            let mut names: Vec<&String> = api_providers.keys().collect();
+            names.sort();
+            for name in names {
+                let supports_video = api_providers
+                    .get(name)
+                    .and_then(|s| s.get("media_kinds"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|kinds| kinds.iter().any(|k| k.as_str() == Some("video")));
+                if supports_video {
+                    return format!("api:{name}");
+                }
+            }
+        }
+    }
+    resolve_default_provider()
+}
+
 /// Resolves the default generation provider in priority order:
 /// `LIGHTTY_CANVAS_DEFAULT_PROVIDER` > `~/.config/lightty/config.json` (`canvasDefaultProvider`)
 /// > `canvas-providers.json` (`default_provider`) > first configured provider > `""`.
@@ -350,22 +400,24 @@ pub fn list_available_providers() -> Vec<Value> {
         }
     }
 
-    let has_openai_env = env::var("LIGHTTY_IMAGE_API_KEY").is_ok_and(|v| !v.is_empty())
+    let has_openai_env = env::var("FINECAT_API_KEY").is_ok_and(|v| !v.is_empty())
+        || env::var("LIGHTTY_IMAGE_API_KEY").is_ok_and(|v| !v.is_empty())
         || env::var("OPENAI_API_KEY").is_ok_and(|v| !v.is_empty());
     items.push(json!({
-        "id": "api:openai-image",
+        "id": "api:finecat-image",
         "kind": "api",
         "media_kinds": ["image"],
         "available": has_openai_env,
-        "base_url": env::var("LIGHTTY_IMAGE_API_BASE")
+        "base_url": env::var("FINECAT_API_BASE")
             .ok()
             .filter(|s| !s.is_empty())
+            .or_else(|| env::var("LIGHTTY_IMAGE_API_BASE").ok().filter(|s| !s.is_empty()))
             .or_else(|| env::var("OPENAI_API_BASE").ok().filter(|s| !s.is_empty()))
-            .unwrap_or_else(|| "https://api.openai.com/v1".into()),
+            .unwrap_or_else(|| "https://api.finecat.life".into()),
         "default_model": env::var("LIGHTTY_IMAGE_MODEL")
             .ok()
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "gpt-image-1".into())
+            .unwrap_or_else(|| "gpt-image-2".into())
     }));
 
     items
@@ -910,121 +962,67 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn run_openai_image_api(
-    provider_id: &str,
-    prompt: &str,
-    gen_data: &Map<String, Value>,
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn normalize_v1_base(raw: &str) -> String {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if let Some(rest) = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"))
+        && !rest.contains('/')
+    {
+        return format!("{trimmed}/v1");
+    }
+    trimmed.to_owned()
+}
+
+fn guess_image_mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/png",
+    }
+}
+
+fn curl_auth_stdin(api_key: &str) -> String {
+    let escaped = api_key.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("header = \"Authorization: Bearer {escaped}\"\n")
+}
+
+fn save_image_api_response(
+    stdout: &[u8],
     out_dir: &Path,
     node_id: &str,
 ) -> Result<Vec<String>, String> {
-    let cfg = load_json_safe(&providers_config_path());
-    let api_name = provider_id
-        .split_once(':')
-        .map(|(_, r)| r)
-        .unwrap_or("openai-image");
-    let api_spec = cfg
-        .get("api_providers")
-        .and_then(|v| v.get(api_name))
-        .and_then(Value::as_object);
-
-    let fallback_env = load_fallback_env();
-    let base_url = api_spec
-        .and_then(|s| s.get("base_url"))
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| env_or_fallback("LIGHTTY_IMAGE_API_BASE", &fallback_env))
-        .or_else(|| env_or_fallback("OPENAI_API_BASE", &fallback_env))
-        .unwrap_or_else(|| "https://api.openai.com/v1".into())
-        .trim_end_matches('/')
-        .to_owned();
-
-    let api_key = api_spec
-        .and_then(|s| s.get("api_key"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            api_spec
-                .and_then(|s| s.get("api_key_env"))
-                .and_then(Value::as_str)
-                .and_then(|k| env_or_fallback(k, &fallback_env))
-        })
-        .or_else(|| env_or_fallback("LIGHTTY_IMAGE_API_KEY", &fallback_env))
-        .or_else(|| env_or_fallback("OPENAI_API_KEY", &fallback_env))
-        .ok_or_else(|| {
-            format!("Provider '{provider_id}' is missing an API key. Set LIGHTTY_IMAGE_API_KEY / OPENAI_API_KEY or configure ~/.config/lightty/canvas-providers.json.")
-        })?;
-
-    let model = gen_data
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            api_spec
-                .and_then(|s| s.get("default_model"))
-                .and_then(Value::as_str)
-        })
-        .unwrap_or("gpt-image-1");
-    let size = gen_data
-        .get("size")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("1024x1024");
-    let n = gen_data
-        .get("n")
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .clamp(1, 4);
-
-    let mut body = json!({
-        "model": model,
-        "prompt": prompt,
-        "size": size,
-        "n": n
-    });
-    if let Some(q) = gen_data
-        .get("quality")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        body["quality"] = Value::String(q.to_owned());
-    }
-    let body_json = serde_json::to_string(&body).map_err(|e| e.to_string())?;
-
-    // Pass the Authorization header via stdin (`curl -K -`) so the API key never appears on the command line.
-    let mut child = Command::new("curl")
-        .args([
-            "-sS",
-            "--max-time",
-            "180",
-            "-X",
-            "POST",
-            "-H",
-            "Content-Type: application/json",
-            "-K",
-            "-",
-            "--data-raw",
-            &body_json,
-            &format!("{base_url}/images/generations"),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("failed to invoke curl for image generation request: {e}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let escaped = api_key.replace('\\', "\\\\").replace('"', "\\\"");
-        let _ = writeln!(stdin, "header = \"Authorization: Bearer {escaped}\"");
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("failed waiting for curl response: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("image generation API request failed: {}", err.trim()));
-    }
-    let payload: Value = serde_json::from_slice(&out.stdout)
+    let payload: Value = serde_json::from_slice(stdout)
         .map_err(|e| format!("failed to parse image generation API response: {e}"))?;
     if let Some(err) = payload.get("error") {
         return Err(format!("image generation API returned error: {err}"));
@@ -1073,6 +1071,558 @@ fn run_openai_image_api(
     Ok(saved)
 }
 
+fn extract_video_task_id(val: &Value) -> Option<String> {
+    val.get("id")
+        .and_then(Value::as_str)
+        .or_else(|| val.get("task_id").and_then(Value::as_str))
+        .or_else(|| {
+            val.get("data")
+                .and_then(|d| d.get("task_id").or_else(|| d.get("id")))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn extract_video_url(val: &Value) -> Option<String> {
+    val.get("url")
+        .and_then(Value::as_str)
+        .or_else(|| val.get("video_url").and_then(Value::as_str))
+        .or_else(|| val.get("result").and_then(|r| r.get("url")).and_then(Value::as_str))
+        .or_else(|| {
+            val.get("content")
+                .and_then(|c| c.get("video_url"))
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            val.get("data")
+                .and_then(|d| d.get("url").or_else(|| d.get("video_url")))
+                .and_then(Value::as_str)
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+fn model_rejects_image_input(model: &str, api_spec: Option<&Map<String, Value>>) -> bool {
+    if api_spec
+        .and_then(|s| s.get("supports_image_input"))
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        return true;
+    }
+    let lower = model.to_ascii_lowercase();
+    lower.contains("-t2v") || lower.ends_with("_t2v") || lower.contains("text-to-video")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_video_api(
+    v1_base: &str,
+    api_key: &str,
+    prompt: &str,
+    image_paths: &[String],
+    gen_data: &Map<String, Value>,
+    api_spec: Option<&Map<String, Value>>,
+    out_dir: &Path,
+    node_id: &str,
+) -> Result<Vec<String>, String> {
+    let default_model = api_spec
+        .and_then(|s| s.get("default_model"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("doubao-seedance-2-0-mini-260615");
+    let raw_model = gen_data
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let model = match raw_model {
+        Some(m) if !m.starts_with("gpt-image-") => m,
+        _ => default_model,
+    };
+
+    if !image_paths.is_empty() && model_rejects_image_input(model, api_spec) {
+        return Err(format!(
+            "model '{model}' does not accept image inputs; disconnect upstream image nodes or switch to an image-to-video model"
+        ));
+    }
+
+    let duration = gen_data
+        .get("duration")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+        })
+        .unwrap_or(4)
+        .clamp(2, 30);
+    let resolution = gen_data
+        .get("resolution")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("480p");
+    let ratio = gen_data
+        .get("ratio")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("16:9");
+    let mode = gen_data
+        .get("mode")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if image_paths.is_empty() { "t2v" } else { "i2v" });
+
+    let mut body = json!({
+        "model": model,
+        "prompt": prompt,
+        "seconds": duration.to_string(),
+        "duration": duration,
+        "resolution": resolution,
+        "ratio": ratio
+    });
+    if let Some(audio) = gen_data.get("generate_audio").and_then(Value::as_bool) {
+        body["generate_audio"] = Value::Bool(audio);
+    }
+
+    // 若用户选择了图生视频/首尾帧/多图参考并连入了上游图片节点，附带 base64 Data URI 供支持多模态的接口消费。
+    if mode != "t2v" && !image_paths.is_empty() {
+        let mut content = vec![json!({ "type": "text", "text": prompt })];
+        for (idx, img_path) in image_paths.iter().enumerate() {
+            let p = Path::new(img_path);
+            if let Ok(bytes) = fs::read(p) {
+                let mime = guess_image_mime(p);
+                let data_uri = format!("data:{mime};base64,{}", encode_base64(&bytes));
+                let role = match mode {
+                    "first_last" => {
+                        if idx == 0 {
+                            "first_frame"
+                        } else if idx == 1 {
+                            "last_frame"
+                        } else {
+                            "reference_image"
+                        }
+                    }
+                    "i2v" if idx == 0 => "first_frame",
+                    _ => "reference_image",
+                };
+                if idx == 0 {
+                    body["image"] = Value::String(data_uri.clone());
+                }
+                content.push(json!({
+                    "type": "image_url",
+                    "role": role,
+                    "image_url": { "url": data_uri }
+                }));
+            }
+        }
+        if content.len() > 1 {
+            body["content"] = Value::Array(content);
+        }
+    }
+
+    let body_json = serde_json::to_string(&body).map_err(|e| e.to_string())?;
+    let auth_cfg = curl_auth_stdin(api_key);
+
+    // 1. 创建异步视频任务（POST /v1/videos）
+    let mut create_child = Command::new("curl")
+        .args([
+            "-sS",
+            "--max-time",
+            "60",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-K",
+            "-",
+            "--data-raw",
+            &body_json,
+            &format!("{v1_base}/videos"),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to invoke curl for video generation request: {e}"))?;
+    if let Some(mut stdin) = create_child.stdin.take() {
+        let _ = stdin.write_all(auth_cfg.as_bytes());
+    }
+    let create_out = create_child
+        .wait_with_output()
+        .map_err(|e| format!("failed waiting for video creation response: {e}"))?;
+    if !create_out.status.success() {
+        return Err(format!(
+            "video generation request failed: {}",
+            String::from_utf8_lossy(&create_out.stderr).trim()
+        ));
+    }
+    let created: Value = serde_json::from_slice(&create_out.stdout).map_err(|e| {
+        format!(
+            "failed to parse video creation response: {e} ({})",
+            String::from_utf8_lossy(&create_out.stdout)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        )
+    })?;
+    if let Some(err) = created.get("error") {
+        return Err(format!("video generation API returned error: {err}"));
+    }
+    let task_id = extract_video_task_id(&created)
+        .ok_or_else(|| format!("video creation response missing task id: {created}"))?;
+
+    // 2. 轮询任务状态（GET /v1/videos/{id}）
+    let poll_ms = env::var("LIGHTTY_VIDEO_POLL_INTERVAL_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(4000)
+        .clamp(10, 30_000);
+    let timeout_secs = env::var("LIGHTTY_VIDEO_POLL_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(300)
+        .clamp(5, 600);
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+
+    let final_payload = loop {
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        let mut poll_child = Command::new("curl")
+            .args([
+                "-sS",
+                "--max-time",
+                "30",
+                "-K",
+                "-",
+                &format!("{v1_base}/videos/{task_id}"),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to poll video task {task_id}: {e}"))?;
+        if let Some(mut stdin) = poll_child.stdin.take() {
+            let _ = stdin.write_all(auth_cfg.as_bytes());
+        }
+        let poll_out = poll_child
+            .wait_with_output()
+            .map_err(|e| format!("failed waiting for video status response: {e}"))?;
+        if !poll_out.status.success() {
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "video task {task_id} poll failed: {}",
+                    String::from_utf8_lossy(&poll_out.stderr).trim()
+                ));
+            }
+            continue;
+        }
+        let poll_json: Value = serde_json::from_slice(&poll_out.stdout)
+            .map_err(|e| format!("failed to parse video status response for {task_id}: {e}"))?;
+        let status = poll_json
+            .get("status")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                poll_json
+                    .get("data")
+                    .and_then(|d| d.get("status"))
+                    .and_then(Value::as_str)
+            })
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(status.as_str(), "completed" | "succeeded" | "success" | "done") {
+            break poll_json;
+        }
+        if matches!(
+            status.as_str(),
+            "failed" | "error" | "cancelled" | "canceled" | "expired"
+        ) {
+            return Err(format!(
+                "video generation task {task_id} failed ({status}): {poll_json}"
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "video generation task {task_id} timed out after {timeout_secs}s (last status: {status})"
+            ));
+        }
+    };
+
+    // 3. 下载成品 MP4（优先响应内直链，否则走标准 GET /v1/videos/{id}/content）
+    fs::create_dir_all(out_dir).map_err(|e| format!("failed to create assets directory: {e}"))?;
+    let slug = sanitize_node_slug(node_id);
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let target = out_dir.join(format!("{slug}-{ts}.mp4"));
+    let target_str = target.display().to_string();
+
+    let download_ok = if let Some(direct_url) = extract_video_url(&final_payload) {
+        Command::new("curl")
+            .args(["-fsSL", "--max-time", "120", "-o", &target_str, &direct_url])
+            .output()
+            .map_err(|e| format!("failed to download generated video: {e}"))?
+    } else {
+        let mut dl_child = Command::new("curl")
+            .args([
+                "-fsSL",
+                "--max-time",
+                "120",
+                "-K",
+                "-",
+                "-o",
+                &target_str,
+                &format!("{v1_base}/videos/{task_id}/content"),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to download video content for {task_id}: {e}"))?;
+        if let Some(mut stdin) = dl_child.stdin.take() {
+            let _ = stdin.write_all(auth_cfg.as_bytes());
+        }
+        dl_child
+            .wait_with_output()
+            .map_err(|e| format!("failed waiting for video download: {e}"))?
+    };
+
+    if !download_ok.status.success() {
+        let _ = fs::remove_file(&target);
+        return Err(format!(
+            "failed to download generated video for {task_id}: {}",
+            String::from_utf8_lossy(&download_ok.stderr).trim()
+        ));
+    }
+    let size = fs::metadata(&target).map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        let _ = fs::remove_file(&target);
+        return Err(format!("downloaded video for {task_id} is empty"));
+    }
+    Ok(vec![target_str])
+}
+
+/// Calls direct HTTP image or video generation APIs (compatible with FineCat / OpenAI `/v1/images/*` & `/v1/videos`).
+fn run_api_provider(
+    provider_id: &str,
+    media_kind: &str,
+    prompt: &str,
+    image_paths: &[String],
+    gen_data: &Map<String, Value>,
+    out_dir: &Path,
+    node_id: &str,
+) -> Result<Vec<String>, String> {
+    let cfg = load_json_safe(&providers_config_path());
+    let api_name = provider_id
+        .split_once(':')
+        .map(|(_, r)| r)
+        .unwrap_or(if media_kind == "video" {
+            "finecat-video"
+        } else {
+            "finecat-image"
+        });
+    let api_spec = cfg
+        .get("api_providers")
+        .and_then(|v| v.get(api_name))
+        .and_then(Value::as_object);
+
+    let fallback_env = load_fallback_env();
+    let raw_base = api_spec
+        .and_then(|s| s.get("base_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| env_or_fallback("FINECAT_API_BASE", &fallback_env))
+        .or_else(|| env_or_fallback("LIGHTTY_IMAGE_API_BASE", &fallback_env))
+        .or_else(|| env_or_fallback("OPENAI_API_BASE", &fallback_env))
+        .unwrap_or_else(|| "https://api.finecat.life".into());
+    let v1_base = normalize_v1_base(&raw_base);
+
+    let api_key = api_spec
+        .and_then(|s| s.get("api_key"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            api_spec
+                .and_then(|s| s.get("api_key_env"))
+                .and_then(Value::as_str)
+                .and_then(|k| env_or_fallback(k, &fallback_env))
+        })
+        .or_else(|| {
+            if media_kind == "video" {
+                env_or_fallback("LIGHTTY_VIDEO_API_KEY", &fallback_env)
+            } else {
+                None
+            }
+        })
+        .or_else(|| env_or_fallback("FINECAT_API_KEY", &fallback_env))
+        .or_else(|| env_or_fallback("LIGHTTY_IMAGE_API_KEY", &fallback_env))
+        .or_else(|| env_or_fallback("OPENAI_API_KEY", &fallback_env))
+        .ok_or_else(|| {
+            format!("Provider '{provider_id}' is missing an API key. Configure it in Lightty Settings or ~/.config/lightty/canvas-providers.json.")
+        })?;
+
+    if media_kind == "video" {
+        return run_video_api(
+            &v1_base,
+            &api_key,
+            prompt,
+            image_paths,
+            gen_data,
+            api_spec,
+            out_dir,
+            node_id,
+        );
+    }
+
+    let model = gen_data
+        .get("model")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            api_spec
+                .and_then(|s| s.get("default_model"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("gpt-image-2");
+    let size = gen_data
+        .get("size")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("1024x1024");
+    let n = gen_data
+        .get("n")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 4);
+    let quality = gen_data
+        .get("quality")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "auto");
+    let input_fidelity = gen_data
+        .get("input_fidelity")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let auth_cfg = curl_auth_stdin(&api_key);
+    let out = if !image_paths.is_empty() {
+        // 有参考图时对齐 finecat-image 协议走 multipart /v1/images/edits
+        let mut args: Vec<String> = vec![
+            "-sS".into(),
+            "--max-time".into(),
+            "240".into(),
+            "-X".into(),
+            "POST".into(),
+            "-K".into(),
+            "-".into(),
+            "-F".into(),
+            format!("model={model}"),
+            "-F".into(),
+            format!("prompt={prompt}"),
+            "-F".into(),
+            format!("n={n}"),
+        ];
+        if size != "auto" {
+            args.push("-F".into());
+            args.push(format!("size={size}"));
+        }
+        if let Some(q) = quality {
+            args.push("-F".into());
+            args.push(format!("quality={q}"));
+        }
+        if let Some(f) = input_fidelity {
+            args.push("-F".into());
+            args.push(format!("input_fidelity={f}"));
+        }
+        let field_name = if image_paths.len() == 1 {
+            "image"
+        } else {
+            "image[]"
+        };
+        for img_path in image_paths {
+            let p = Path::new(img_path);
+            if !p.is_file() {
+                return Err(format!("reference image not found: {img_path}"));
+            }
+            let mime = guess_image_mime(p);
+            args.push("-F".into());
+            args.push(format!("{field_name}=@{img_path};type={mime}"));
+        }
+        args.push(format!("{v1_base}/images/edits"));
+        let mut child = Command::new("curl")
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to invoke curl for image edit request: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(auth_cfg.as_bytes());
+        }
+        child
+            .wait_with_output()
+            .map_err(|e| format!("failed waiting for curl edit response: {e}"))?
+    } else {
+        let mut body = json!({
+            "model": model,
+            "prompt": prompt,
+            "n": n
+        });
+        if size != "auto" {
+            body["size"] = Value::String(size.to_owned());
+        }
+        if let Some(q) = quality {
+            body["quality"] = Value::String(q.to_owned());
+        }
+        let body_json = serde_json::to_string(&body).map_err(|e| e.to_string())?;
+        let mut child = Command::new("curl")
+            .args([
+                "-sS",
+                "--max-time",
+                "180",
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: application/json",
+                "-K",
+                "-",
+                "--data-raw",
+                &body_json,
+                &format!("{v1_base}/images/generations"),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to invoke curl for image generation request: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(auth_cfg.as_bytes());
+        }
+        child
+            .wait_with_output()
+            .map_err(|e| format!("failed waiting for curl response: {e}"))?
+    };
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("image generation API request failed: {}", err.trim()));
+    }
+    save_image_api_response(&out.stdout, out_dir, node_id)
+}
+
 /// Execute the specified generator node, updating status live and creating/updating downstream media nodes.
 pub fn execute_generator_node(project_root: &Path, node_id: &str) -> Result<Value, String> {
     let doc = load_canvas(project_root)?;
@@ -1105,7 +1655,7 @@ pub fn execute_generator_node(project_root: &Path, node_id: &str) -> Result<Valu
         .filter(|s| !s.is_empty() && *s != "auto" && *s != "default");
     let resolved_provider = explicit_provider
         .map(str::to_owned)
-        .unwrap_or_else(resolve_default_provider);
+        .unwrap_or_else(|| resolve_default_provider_for_kind(media_kind));
     if resolved_provider.is_empty() {
         return Err(
             "no generation provider configured: set default_provider in ~/.config/lightty/canvas-providers.json or specify provider (mcp:<name> / api:<name>) on the node"
@@ -1135,7 +1685,15 @@ pub fn execute_generator_node(project_root: &Path, node_id: &str) -> Result<Valu
             node_id,
         )
     } else if provider_id.starts_with("api:") {
-        run_openai_image_api(provider_id, &upstream.prompt, &gen_data, &out_dir, node_id)
+        run_api_provider(
+            provider_id,
+            media_kind,
+            &upstream.prompt,
+            &upstream.image_paths,
+            &gen_data,
+            &out_dir,
+            node_id,
+        )
     } else {
         Err(format!(
             "unsupported provider: {provider_id} (use mcp:<name> or api:<name>)"

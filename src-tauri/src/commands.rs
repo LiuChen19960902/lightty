@@ -624,7 +624,7 @@ pub async fn run_canvas_node(
         project_root.as_str(),
         node_id,
     ]);
-    let output = tokio::time::timeout(std::time::Duration::from_secs(330), cmd.output())
+    let output = tokio::time::timeout(std::time::Duration::from_secs(360), cmd.output())
         .await
         .map_err(|_| "Canvas node execution timed out (>330s); subprocess aborted".to_owned())?
         .map_err(message)?;

@@ -654,4 +654,241 @@ done
             assert_eq!(providers::resolve_default_provider(), "api:from-env");
         }
     }
+
+    #[test]
+    fn finecat_image_generation_edits_and_seedance_video_api_end_to_end() {
+        use serde_json::Value;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::path::Path;
+        use std::sync::{Arc, Mutex};
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+        let poll_count = Arc::new(Mutex::new(0usize));
+        let seen_srv = seen.clone();
+        let poll_srv = poll_count.clone();
+
+        // 最小 1x1 透明 PNG 的 base64
+        const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+        let server = thread::spawn(move || {
+            for incoming in listener.incoming().flatten() {
+                let mut stream = incoming;
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    continue;
+                }
+                let parts: Vec<&str> = req_line.split_whitespace().collect();
+                let method = parts.first().copied().unwrap_or("").to_string();
+                let path = parts.get(1).copied().unwrap_or("").to_string();
+                let mut content_len = 0usize;
+                let mut auth = String::new();
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        break;
+                    }
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        if k.eq_ignore_ascii_case("content-length") {
+                            content_len = v.trim().parse().unwrap_or(0);
+                        } else if k.eq_ignore_ascii_case("authorization") {
+                            auth = v.trim().to_string();
+                        }
+                    }
+                }
+                let mut body = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body);
+                }
+                let body_str = String::from_utf8_lossy(&body).into_owned();
+                seen_srv
+                    .lock()
+                    .unwrap()
+                    .push((format!("{method} {path}"), auth.clone(), body_str));
+
+                let (status, ctype, resp_bytes): (&str, &str, Vec<u8>) =
+                    if auth != "Bearer test-finecat-key" {
+                        ("401 Unauthorized", "application/json", b"{\"error\":\"unauthorized\"}".to_vec())
+                    } else if method == "POST" && path == "/v1/images/generations" {
+                        (
+                            "200 OK",
+                            "application/json",
+                            format!("{{\"data\":[{{\"b64_json\":\"{TINY_PNG_B64}\"}}]}}").into_bytes(),
+                        )
+                    } else if method == "POST" && path == "/v1/images/edits" {
+                        (
+                            "200 OK",
+                            "application/json",
+                            format!("{{\"data\":[{{\"b64_json\":\"{TINY_PNG_B64}\"}}]}}").into_bytes(),
+                        )
+                    } else if method == "POST" && path == "/v1/videos" {
+                        (
+                            "200 OK",
+                            "application/json",
+                            b"{\"id\":\"task_seed_1\",\"object\":\"video\",\"status\":\"queued\",\"progress\":0}".to_vec(),
+                        )
+                    } else if method == "GET" && path == "/v1/videos/task_seed_1" {
+                        let mut c = poll_srv.lock().unwrap();
+                        *c += 1;
+                        if *c == 1 {
+                            (
+                                "200 OK",
+                                "application/json",
+                                b"{\"id\":\"task_seed_1\",\"status\":\"in_progress\",\"progress\":50}".to_vec(),
+                            )
+                        } else {
+                            (
+                                "200 OK",
+                                "application/json",
+                                b"{\"id\":\"task_seed_1\",\"status\":\"completed\",\"progress\":100}".to_vec(),
+                            )
+                        }
+                    } else if method == "GET" && path == "/v1/videos/task_seed_1/content" {
+                        ("200 OK", "video/mp4", b"\x00\x00\x00\x18ftypmp42mockvideo".to_vec())
+                    } else {
+                        ("404 Not Found", "application/json", b"{\"error\":\"not found\"}".to_vec())
+                    };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp_bytes.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&resp_bytes);
+                let _ = stream.flush();
+                if method == "GET" && path == "/v1/videos/task_seed_1/content" {
+                    break;
+                }
+            }
+        });
+
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        let root = proj.display().to_string();
+        let providers_cfg = tmp.path().join("canvas-providers.json");
+        let missing_local = tmp.path().join("missing-config.json");
+        let bare_base = format!("http://127.0.0.1:{port}");
+        fs::write(
+            &providers_cfg,
+            serde_json::to_string(&json!({
+                "default_provider": "api:finecat-image",
+                "default_video_provider": "api:finecat-video",
+                "api_providers": {
+                    "finecat-image": {
+                        "media_kinds": ["image"],
+                        "base_url": bare_base,
+                        "api_key": "test-finecat-key",
+                        "default_model": "gpt-image-2"
+                    },
+                    "finecat-video": {
+                        "media_kinds": ["video"],
+                        "base_url": bare_base,
+                        "api_key": "test-finecat-key",
+                        "default_model": "doubao-seedance-2-0-mini-260615"
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let poll_ms = OsString::from("10");
+        let _guard = EnvGuard::set(&[
+            ("LIGHTTY_CANVAS_PROVIDERS_CONFIG", Some(providers_cfg.as_os_str())),
+            ("LIGHTTY_CONFIG_PATH", Some(missing_local.as_os_str())),
+            ("LIGHTTY_CANVAS_DEFAULT_PROVIDER", None),
+            ("LIGHTTY_CANVAS_DEFAULT_VIDEO_PROVIDER", None),
+            ("LIGHTTY_VIDEO_POLL_INTERVAL_MS", Some(&poll_ms)),
+        ]);
+
+        // 1. 文生图（裸根地址自动补 /v1/images/generations）
+        call_tool(
+            "canvas_upsert_node",
+            &json!({ "node_type": "generator", "node_id": "g_img", "data": { "media_kind": "image", "provider": "", "model": "gpt-image-2", "prompt": "a red boat" }, "project_root": root }),
+        )
+        .unwrap();
+        let img_res = execute_generator_node(&proj, "g_img").unwrap();
+        let img_path = img_res["output_paths"][0].as_str().unwrap().to_string();
+        assert!(Path::new(&img_path).is_file());
+        let img_node_id = img_res["media_node_ids"][0].as_str().unwrap().to_string();
+
+        // 2. 图生图编辑（连接上游 image 节点，自动走 /v1/images/edits multipart）
+        call_tool(
+            "canvas_upsert_node",
+            &json!({ "node_type": "generator", "node_id": "g_edit", "data": { "media_kind": "image", "provider": "", "model": "gpt-image-2", "prompt": "make it sunset", "input_fidelity": "high" }, "project_root": root }),
+        )
+        .unwrap();
+        call_tool(
+            "canvas_connect",
+            &json!({ "source_id": img_node_id, "target_id": "g_edit", "project_root": root }),
+        )
+        .unwrap();
+        let edit_res = execute_generator_node(&proj, "g_edit").unwrap();
+        assert!(Path::new(edit_res["output_paths"][0].as_str().unwrap()).is_file());
+
+        // 2b. 纯文生视频模型（t2v）连入图片节点时必须在发请求前被拦截
+        call_tool(
+            "canvas_upsert_node",
+            &json!({ "node_type": "generator", "node_id": "g_t2v_only", "data": { "media_kind": "video", "provider": "", "model": "demo-t2v-v1", "duration": 4, "prompt": "boat floating" }, "project_root": root }),
+        )
+        .unwrap();
+        call_tool(
+            "canvas_connect",
+            &json!({ "source_id": img_node_id, "target_id": "g_t2v_only", "project_root": root }),
+        )
+        .unwrap();
+        let reject_err = execute_generator_node(&proj, "g_t2v_only").unwrap_err();
+        assert!(
+            reject_err.contains("does not accept image inputs"),
+            "expected image-input rejection error, got: {reject_err}"
+        );
+
+        // 3. Seedance 4s 视频（自动选用 default_video_provider -> POST /v1/videos -> 轮询 -> 下载 /content）
+        call_tool(
+            "canvas_upsert_node",
+            &json!({ "node_type": "generator", "node_id": "g_vid", "data": { "media_kind": "video", "provider": "", "model": "doubao-seedance-2-0-mini-260615", "duration": 4, "resolution": "480p", "ratio": "16:9", "generate_audio": true, "prompt": "boat floating" }, "project_root": root }),
+        )
+        .unwrap();
+        let vid_res = execute_generator_node(&proj, "g_vid").unwrap();
+        let vid_path = vid_res["output_paths"][0].as_str().unwrap();
+        assert!(vid_path.ends_with(".mp4"), "{vid_path}");
+        assert_eq!(fs::read(vid_path).unwrap(), b"\x00\x00\x00\x18ftypmp42mockvideo");
+
+        let doc = load_canvas(&proj).unwrap();
+        let vid_node_id = vid_res["media_node_ids"][0].as_str().unwrap();
+        let vid_node = doc.nodes.iter().find(|n| n.id == vid_node_id).unwrap();
+        assert_eq!(vid_node.node_type, "video");
+
+        let _ = server.join();
+        let reqs = seen.lock().unwrap();
+        let paths: Vec<&str> = reqs.iter().map(|(p, _, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "POST /v1/images/generations",
+                "POST /v1/images/edits",
+                "POST /v1/videos",
+                "GET /v1/videos/task_seed_1",
+                "GET /v1/videos/task_seed_1",
+                "GET /v1/videos/task_seed_1/content",
+            ]
+        );
+        assert!(reqs[1].2.contains("input_fidelity"), "edit multipart should pass input_fidelity");
+        let vid_body: Value = serde_json::from_str(&reqs[2].2).unwrap();
+        assert_eq!(vid_body["model"], "doubao-seedance-2-0-mini-260615");
+        assert_eq!(vid_body["duration"], 4);
+        assert_eq!(vid_body["seconds"], "4");
+        assert_eq!(vid_body["resolution"], "480p");
+        assert_eq!(vid_body["ratio"], "16:9");
+        assert_eq!(vid_body["generate_audio"], true);
+    }
 }
