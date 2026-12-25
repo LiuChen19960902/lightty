@@ -9,7 +9,7 @@ import { TopToolbar, ThemeSwitch, LangSwitch } from "./components/TopToolbar";
 import { FileTreeSidebar } from "./components/FileTreeSidebar";
 import { TabBar } from "./components/TabBar";
 import { RemoteHostDialog } from "./components/RemoteHostDialog";
-import { HerdrRailDialog } from "./components/HerdrRailDialog";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { ProjectSpaceDialog } from "./components/ProjectSpaceDialog";
 import { ConflictDialog } from "./components/ConflictDialog";
 import { DiffView } from "./diff/DiffView";
@@ -333,7 +333,7 @@ function Workbench() {
         </section>
       )}
       {store.remoteDialog && <RemoteHostDialog store={store} />}
-      {store.herdrRailDialog && <HerdrRailDialog store={store} />}
+      {store.settingsDialog && <SettingsDialog store={store} />}
       {store.projectDialog && <ProjectSpaceDialog store={store} />}
       <StatusBar position={position} />
     </>
@@ -361,7 +361,7 @@ export default function App() {
         store.usageOpen ||
         store.projectDialog ||
         store.remoteDialog ||
-        store.herdrRailDialog ||
+        store.settingsDialog ||
         store.question ||
         store.conflict ||
         !(e.target instanceof Element)

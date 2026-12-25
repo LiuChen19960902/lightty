@@ -131,6 +131,12 @@
   background: var(--primary);
 }
 
+.canvas-stage .react-flow__handle.is-unsupported {
+  background: var(--danger);
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* Node Card */
 .cv-node {
   width: 292px;
@@ -151,6 +157,10 @@
 
 .cv-node.is-video {
   width: 320px;
+}
+
+.cv-node.is-video-gen {
+  width: 332px;
 }
 
 .cv-node-head {
@@ -332,6 +342,135 @@
   line-height: 1.4;
   word-break: break-word;
   user-select: text;
+}
+
+.cv-mode-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.cv-mode-group button {
+  flex: 1 1 auto;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--input-bg);
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.cv-mode-group button:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.cv-mode-group button.is-active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--on-primary);
+  font-weight: 500;
+}
+
+.cv-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  align-items: center;
+}
+
+.cv-mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cv-mini-field label {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.cv-check-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text);
+  margin-top: 14px;
+  cursor: pointer;
+}
+
+.cv-check-field input {
+  accent-color: var(--primary);
+}
+
+.cv-cap-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--muted);
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.cv-cap-meta.is-warn {
+  color: var(--warning);
+  border-color: var(--warning-line);
+  background: var(--warning-bg);
+}
+
+.cv-inline-tip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--warning-bg);
+  border: 1px solid var(--warning-line);
+  color: var(--warning);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.cv-inline-tip button {
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--warning-line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.cv-compat-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--danger-bg);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+  user-select: text;
+}
+
+.cv-compat-warn svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
 /* Media preview inside Image / Video node */

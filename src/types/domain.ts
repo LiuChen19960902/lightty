@@ -221,6 +221,41 @@ export interface HerdrRailInstallInput {
   model?: string;
   fallbacks?: string;
 }
+export interface LighttySettings {
+  canvas_providers_path: string;
+  config_path: string;
+  image_base_url: string;
+  image_model: string;
+  has_image_api_key: boolean;
+  video_base_url: string;
+  video_model: string;
+  has_video_api_key: boolean;
+  default_image_provider: string;
+  default_video_provider: string;
+  mcp_servers: string[];
+  default_root: string;
+  claude_dir: string;
+  singbox_log: string;
+  singbox_expected_tag: string;
+  browser_wrapper: string;
+  monthly_fixed_cost_usd: string;
+}
+export interface SaveLighttySettingsInput {
+  imageBaseUrl?: string;
+  imageApiKey?: string;
+  imageModel?: string;
+  videoBaseUrl?: string;
+  videoApiKey?: string;
+  videoModel?: string;
+  defaultImageProvider?: string;
+  defaultVideoProvider?: string;
+  defaultRoot?: string;
+  claudeDir?: string;
+  singboxLog?: string;
+  singboxExpectedTag?: string;
+  browserWrapper?: string;
+  monthlyFixedCostUsd?: string;
+}
 
 export interface Operations {
   list_ssh_hosts: [Record<string, never>, { result: "ssh_hosts"; hosts: SshHost[]; mosh_available: boolean }];
@@ -259,6 +294,26 @@ export interface Operations {
       fallbacks?: string;
     },
     { result: "herdr_rail_installed" } & HerdrRailInstallOutcome,
+  ];
+  get_lightty_settings: [Record<string, never>, { result: "lightty_settings" } & LighttySettings];
+  save_lightty_settings: [
+    {
+      image_base_url?: string;
+      image_api_key?: string;
+      image_model?: string;
+      video_base_url?: string;
+      video_api_key?: string;
+      video_model?: string;
+      default_image_provider?: string;
+      default_video_provider?: string;
+      default_root?: string;
+      claude_dir?: string;
+      singbox_log?: string;
+      singbox_expected_tag?: string;
+      browser_wrapper?: string;
+      monthly_fixed_cost_usd?: string;
+    },
+    { result: "lightty_settings" } & LighttySettings,
   ];
 }
 type Ack = { result: "ack" };

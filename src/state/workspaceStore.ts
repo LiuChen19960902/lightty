@@ -20,6 +20,7 @@ import type {
   Ready,
   Remote,
   RemoteConnection,
+  SaveLighttySettingsInput,
   Stamp,
   Tab,
   TerminalTab,
@@ -296,6 +297,8 @@ function loadRecentServiceUrls(): string[] {
   }
 }
 
+export type SettingsTab = "rail" | "media" | "workbench";
+
 export class WorkspaceStore {
   private revision = 0;
   private listeners = new Set<() => void>();
@@ -316,7 +319,8 @@ export class WorkspaceStore {
   terminalFocus = 0;
   projectDialog = false;
   remoteDialog = false;
-  herdrRailDialog = false;
+  settingsDialog = false;
+  settingsTab: SettingsTab = "rail";
   usageOpen = false;
   usageLoading = false;
   usageError = "";
@@ -402,6 +406,11 @@ export class WorkspaceStore {
   toggleInspector() {
     this.space.inspectorCollapsed = !this.space.inspectorCollapsed;
     if (this.space.inspectorCollapsed) this.terminalFocus++;
+    this.changed();
+  }
+  openSettings(tab: SettingsTab = "rail") {
+    this.settingsTab = tab;
+    this.settingsDialog = true;
     this.changed();
   }
   setUsageTz(tz: string, altTz?: string) {
@@ -699,7 +708,7 @@ export class WorkspaceStore {
     this.watchKeys.clear();
     this.herdrFocus.clear();
     this.remoteDialog = false;
-    this.herdrRailDialog = false;
+    this.settingsDialog = false;
     this.remotes.clear();
     this.changed();
     try {
@@ -805,6 +814,33 @@ export class WorkspaceStore {
     if (model) payload.model = model;
     if (input.fallbacks !== undefined) payload.fallbacks = input.fallbacks.trim();
     return this.request("install_herdr_rail", payload, target);
+  }
+  getLighttySettings(target = this.space.target) {
+    return this.request("get_lightty_settings", {}, target);
+  }
+  saveLighttySettings(input: SaveLighttySettingsInput, target = this.space.target) {
+    const payload: Operations["save_lightty_settings"][0] = {};
+    if (input.imageBaseUrl !== undefined) payload.image_base_url = input.imageBaseUrl.trim();
+    const imageKey = input.imageApiKey?.trim();
+    if (imageKey) payload.image_api_key = imageKey;
+    if (input.imageModel !== undefined) payload.image_model = input.imageModel.trim();
+    if (input.videoBaseUrl !== undefined) payload.video_base_url = input.videoBaseUrl.trim();
+    const videoKey = input.videoApiKey?.trim();
+    if (videoKey) payload.video_api_key = videoKey;
+    if (input.videoModel !== undefined) payload.video_model = input.videoModel.trim();
+    if (input.defaultImageProvider !== undefined)
+      payload.default_image_provider = input.defaultImageProvider.trim();
+    if (input.defaultVideoProvider !== undefined)
+      payload.default_video_provider = input.defaultVideoProvider.trim();
+    if (input.defaultRoot !== undefined) payload.default_root = input.defaultRoot.trim();
+    if (input.claudeDir !== undefined) payload.claude_dir = input.claudeDir.trim();
+    if (input.singboxLog !== undefined) payload.singbox_log = input.singboxLog.trim();
+    if (input.singboxExpectedTag !== undefined)
+      payload.singbox_expected_tag = input.singboxExpectedTag.trim();
+    if (input.browserWrapper !== undefined) payload.browser_wrapper = input.browserWrapper.trim();
+    if (input.monthlyFixedCostUsd !== undefined)
+      payload.monthly_fixed_cost_usd = input.monthlyFixedCostUsd.trim();
+    return this.request("save_lightty_settings", payload, target);
   }
   onDisconnected(target: string, reason = this.t.sshDisconnected) {
     if (!this.remotes.has(target)) return;

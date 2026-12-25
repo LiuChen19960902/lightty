@@ -1750,6 +1750,68 @@ details summary {
   font-size: 12px;
   line-height: 1.45;
 }
+.settings-dialog {
+  width: min(92vw, 576px);
+  overflow: auto;
+}
+.settings-dialog label input {
+  width: calc(100% - 106px);
+}
+.settings-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.settings-target {
+  font: 11.5px var(--mono);
+  color: var(--muted);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.settings-tabs button {
+  flex: 1 1 0;
+  height: 29px;
+  gap: 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.settings-tabs button[aria-selected="true"] {
+  background: var(--pill-active);
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: var(--pill-shadow);
+}
+.settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.settings-section-head small {
+  font-weight: 400;
+  font-size: 11px;
+  color: var(--muted);
+}
+.settings-section-head small.is-ok {
+  color: var(--online);
+}
 .remote-state {
   padding: 18px 14px;
   overflow: auto;

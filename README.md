@@ -46,7 +46,7 @@ Lightty puts a native Linux terminal front and center, paired with a collapsible
 - **Bounded File Watching**: Virtualized tree + `NonRecursive` `inotify` watches (capped at 256 directories, 150 ms debounce) — never recursively scans `/mnt/*` or `node_modules`.
 - **Single-Instance CodeMirror 6 Editor**: Preserves symlinks/hardlinks, file permissions, UTF-8 BOM, and CRLF/LF/MIXED line endings with pre-save write-conflict detection.
 - **Built-in Git Changes & Diff**: Supports unified and side-by-side diffs for both local WSL2 and remote hosts using `GIT_OPTIONAL_LOCKS=0`.
-- **Project Infinite Canvas & Rust MCP**: Per-project `.lightty/canvas.json` node graph (`Prompt`, `Image`, `Video`, `Generator`) with 3-way merge, CAS persistence, `herdr` focus following, and pluggable MCP / HTTP API providers via `lightty-canvas-mcp` (`~/.config/lightty/canvas-providers.json`).
+- **Project Infinite Canvas & Rust MCP**: Per-project `.lightty/canvas.json` node graph (`Prompt`, `Image`, `Video`, `Generator`) with 3-way merge, CAS persistence, `herdr` focus following, model-capability-aware video/image controls (Seedance modes, duration, resolution, ratio, audio, and edge-input validation), and pluggable MCP or direct FineCat/OpenAI HTTP APIs via `lightty-canvas-mcp` (`~/.config/lightty/canvas-providers.json`).
 - **Isolated Local Preview**: Split view by default for Markdown only; pure preview for HTML, SVG, images, and Range-seekable videos, backed by a loopback `127.0.0.1` Axum server with capability tokens, Host/Origin validation, CSP, and kernel `openat2(BENEATH | NO_SYMLINKS)` containment. `Ctrl+Click` loopback URLs in the terminal to open them directly in the built-in service preview.
 
 ### 4. Read-Only AI Agent Usage & Claude Environment Behavior Audit Dashboard
@@ -57,7 +57,7 @@ Lightty puts a native Linux terminal front and center, paired with a collapsible
 
 ### 5. Standalone Herdr Translation Sidebar (`plugins/herdr-rail`)
 - Depends **only on `herdr`** (never coupled to Lightty at runtime). Once installed into `~/.local/share/herdr-rail/`, `~/.config/herdr/config.toml`, and `~/.config/polyglot-llm/.env` (`0600`), it works both inside Lightty and when launching `herdr` directly in any terminal without Lightty.
-- **One-click setup inside Lightty**: Click **Translate / 翻译栏** in the top toolbar to deploy the embedded plugin offline to WSL2 or remote Linux, auto-install `herdr` if missing, configure `Alt+E` / `prefix+E`, and save API settings safely without manual dotfile editing.
+- **One-click setup inside Lightty**: Click **Settings / 设置** in the top toolbar to manage Herdr & the translation sidebar (`Alt+E` / `prefix+E`), Canvas image & video API credentials (FineCat / OpenAI-compatible), and optional Claude & workbench overrides in one place — deploying `herdr-rail` offline into standard `~/.local/share/herdr-rail` directories and saving secrets locally with `0600` permissions.
 - **Or install directly from any Linux/WSL2 terminal**:
   ```bash
   curl -fsSL https://raw.githubusercontent.com/LiuChen19960902/lightty/main/plugins/herdr-rail/install.sh | bash
@@ -128,8 +128,9 @@ Because `wsl-helper` launches via `wsl.exe --exec` (non-login shell), persistent
 | `LIGHTTY_SINGBOX_LOG` | unset | Optional sing-box log path enabling live isolation egress audit |
 | `LIGHTTY_SINGBOX_EXPECTED_TAG` | unset | Optional expected outbound proxy tag for compliance checks |
 | `LIGHTTY_BROWSER_WRAPPER` | unset | Optional expected browser wrapper path; flags bypasses when set |
-| `LIGHTTY_CANVAS_PROVIDERS_CONFIG` | `$HOME/.config/lightty/canvas-providers.json` | Pluggable MCP/API image & video providers for `lightty-canvas-mcp` |
-| `LIGHTTY_CANVAS_DEFAULT_PROVIDER` | unset | Default generator provider (`mcp:<name>` or `api:<name>`) |
+| `LIGHTTY_CANVAS_PROVIDERS_CONFIG` | `$HOME/.config/lightty/canvas-providers.json` | Pluggable MCP & direct FineCat/OpenAI image/video providers for `lightty-canvas-mcp` |
+| `LIGHTTY_CANVAS_DEFAULT_PROVIDER` | unset | Default image generator provider (`api:finecat-image` or `mcp:<name>`) |
+| `LIGHTTY_CANVAS_DEFAULT_VIDEO_PROVIDER` | unset | Default video generator provider (`api:finecat-video` or `mcp:<name>`) |
 | `HERDR_CONFIG_PATH` | `$HOME/.config/herdr/config.toml` | Optional `herdr` config path used to locate `herdr.sock` |
 
 ## Testing & Verification

@@ -1631,3 +1631,165 @@ test("WorkspaceStore queries and installs herdr-rail through active target helpe
   });
   assert.equal("api_key" in seen[1].request, false, "blank apiKey must be omitted so existing secret stays untouched");
 });
+
+test("modelCapabilities resolves Seedance/image specs and rejects incompatible image/video edge connections", async () => {
+  const capsMod = await import("../canvas/modelCapabilities.ts");
+
+  const mini = capsMod.getModelCapabilities("video", "doubao-seedance-2-0-mini-260615");
+  assert.deepEqual(mini.resolutions, ["480p", "720p"]);
+  assert.equal(mini.defaultDuration, 4);
+  assert.equal(mini.maxRefImages, 2);
+  assert.equal(mini.supportsImageInput, true);
+  assert.equal(mini.supportsAudio, true);
+
+  const pro26 = capsMod.getModelCapabilities("video", "doubao-seedance-2-6-261215");
+  assert.ok(pro26.resolutions.includes("1080p"));
+  assert.ok(pro26.durations.includes(15));
+  assert.equal(pro26.maxRefImages, 6);
+  assert.ok(pro26.modes.includes("multi_ref"));
+
+  const t2vOnly = capsMod.getModelCapabilities("video", "demo-t2v-v1");
+  assert.equal(t2vOnly.supportsImageInput, false);
+  assert.equal(t2vOnly.maxRefImages, 0);
+  assert.deepEqual(t2vOnly.modes, ["t2v"]);
+
+  const imgNode = { id: "i1", type: "image", data: {} };
+  const vidNode = { id: "v1", type: "video", data: {} };
+
+  // 不支持图片输入的视频模型：连入图片节点必须被拒并给出明确中文提示
+  const rejectT2v = capsMod.validateGeneratorEdge(
+    imgNode,
+    { id: "g1", type: "generator", data: { media_kind: "video", model: "demo-t2v-v1", mode: "t2v" } },
+    0,
+    "zh",
+  );
+  assert.equal(rejectT2v.ok, false);
+  assert.match(rejectT2v.reason, /不接受输入图片/);
+
+  // 超出最大参考图数量时拒绝
+  const rejectOverLimit = capsMod.validateGeneratorEdge(
+    imgNode,
+    { id: "g2", type: "generator", data: { media_kind: "video", model: "doubao-seedance-2-0-mini-260615", mode: "first_last" } },
+    2,
+    "zh",
+  );
+  assert.equal(rejectOverLimit.ok, false);
+  assert.match(rejectOverLimit.reason, /最多支持 2 张/);
+
+  // 生图模型不接受视频节点输入
+  const rejectVideoToImg = capsMod.validateGeneratorEdge(
+    vidNode,
+    { id: "g3", type: "generator", data: { media_kind: "image", model: "gpt-image-2" } },
+    0,
+    "zh",
+  );
+  assert.equal(rejectVideoToImg.ok, false);
+  assert.match(rejectVideoToImg.reason, /不接受输入视频/);
+
+  // 支持图生视频的模型在 t2v 模式下连入图片，自动切到 i2v
+  const okI2v = capsMod.validateGeneratorEdge(
+    imgNode,
+    { id: "g4", type: "generator", data: { media_kind: "video", model: "doubao-seedance-2-5-260628", mode: "t2v" } },
+    0,
+    "zh",
+  );
+  assert.equal(okI2v.ok, true);
+  assert.equal(okI2v.nextMode, "i2v");
+
+  // 已有图片连线后再切到不支持图片的模型，运行前校验必须报错
+  const runErr = capsMod.validateGeneratorState(
+    { id: "g5", type: "generator", data: { media_kind: "video", model: "demo-t2v-v1" } },
+    1,
+    0,
+    "zh",
+  );
+  assert.match(runErr, /不接受输入图片/);
+
+  // 英文提示及多图模式自动升级（1->2 首尾帧，2->3 多图参考）
+  const rejectT2vEn = capsMod.validateGeneratorEdge(
+    imgNode,
+    { id: "g1", type: "generator", data: { media_kind: "video", model: "demo-t2v-v1", mode: "t2v" } },
+    0,
+    "en",
+  );
+  assert.equal(rejectT2vEn.ok, false);
+  assert.match(rejectT2vEn.reason, /does not accept image inputs/);
+
+  const promoteFirstLast = capsMod.validateGeneratorEdge(
+    imgNode,
+    { id: "g4", type: "generator", data: { media_kind: "video", model: "doubao-seedance-2-5-260628", mode: "i2v" } },
+    1,
+    "zh",
+  );
+  assert.equal(promoteFirstLast.ok, true);
+  assert.equal(promoteFirstLast.nextMode, "first_last");
+
+  const promoteMultiRef = capsMod.validateGeneratorEdge(
+    imgNode,
+    { id: "g4", type: "generator", data: { media_kind: "video", model: "doubao-seedance-2-5-260628", mode: "first_last" } },
+    2,
+    "zh",
+  );
+  assert.equal(promoteMultiRef.ok, true);
+  assert.equal(promoteMultiRef.nextMode, "multi_ref");
+
+  // 切换模型时把高配模型独有参数收敛到目标模型合法范围
+  const clamped = capsMod.normalizeGeneratorDataForModel(
+    "video",
+    "doubao-seedance-2-0-mini-260615",
+    { media_kind: "video", model: "doubao-seedance-2-6-261215", mode: "multi_ref", duration: 15, resolution: "1080p", ratio: "9:16" },
+  );
+  assert.equal(clamped.mode, "t2v");
+  assert.equal(clamped.duration, 4);
+  assert.equal(clamped.resolution, "480p");
+  assert.equal(clamped.ratio, "9:16");
+});
+
+test("WorkspaceStore reads and saves unified Lightty settings while omitting blank API keys", async () => {
+  const f = spacesFixture();
+  const ipc = window.__TAURI_INTERNALS__;
+  const seen = [];
+  const orig = ipc.invoke;
+  ipc.invoke = async (cmd, args) => {
+    if (cmd === "helper_request" && (args?.request?.op === "get_lightty_settings" || args?.request?.op === "save_lightty_settings")) {
+      seen.push(args);
+      return {
+        result: "lightty_settings",
+        canvas_providers_path: "/home/dev/.config/lightty/canvas-providers.json",
+        config_path: "/home/dev/.config/lightty/config.json",
+        image_base_url: "https://api.finecat.life",
+        image_model: "gpt-image-2",
+        has_image_api_key: args.request.op === "save_lightty_settings",
+        video_base_url: "https://api.finecat.life",
+        video_model: "doubao-seedance-2-5-260628",
+        has_video_api_key: args.request.op === "save_lightty_settings",
+        default_image_provider: "api:finecat-image",
+        default_video_provider: "api:finecat-video",
+        mcp_servers: [],
+        default_root: "",
+        claude_dir: "",
+        singbox_log: "",
+        singbox_expected_tag: "",
+        browser_wrapper: "",
+        monthly_fixed_cost_usd: "",
+      };
+    }
+    return orig(cmd, args);
+  };
+
+  const s = await f.connect();
+  const initial = await s.getLighttySettings();
+  assert.equal(initial.image_base_url, "https://api.finecat.life");
+
+  const saved = await s.saveLighttySettings({
+    imageBaseUrl: " https://api.finecat.life ",
+    imageApiKey: "   ",
+    imageModel: " gpt-image-2 ",
+    videoBaseUrl: " https://api.finecat.life ",
+    videoApiKey: " sk-vid-test ",
+    videoModel: " doubao-seedance-2-5-260628 ",
+  });
+  assert.equal(saved.has_video_api_key, true);
+  assert.equal("image_api_key" in seen[1].request, false, "blank imageApiKey must be omitted");
+  assert.equal(seen[1].request.video_api_key, "sk-vid-test");
+});

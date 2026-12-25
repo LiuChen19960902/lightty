@@ -29,6 +29,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AlertTriangle,
   Check,
   Copy,
   Film,
@@ -41,6 +42,7 @@ import {
   Play,
   Plug,
   RefreshCw,
+  Settings,
   Sparkles,
   Trash2,
   Type,
@@ -66,6 +68,18 @@ import {
   type CanvasNodeStatus,
   type CanvasNodeType,
 } from "./types";
+import {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_VIDEO_MODEL,
+  IMAGE_MODEL_PRESETS,
+  VIDEO_MODEL_PRESETS,
+  getModelCapabilities,
+  normalizeGeneratorDataForModel,
+  validateGeneratorEdge,
+  validateGeneratorState,
+  type MediaKind,
+  type VideoMode,
+} from "./modelCapabilities";
 import "./canvas.css";
 
 interface FlowNodeData extends Record<string, unknown> {
@@ -84,6 +98,7 @@ interface CanvasActions {
   lang: WorkspaceStore["lang"];
   isRemote: boolean;
   runningIds: Set<string>;
+  upstreamByNode: Map<string, { images: number; videos: number }>;
   resolveMediaUrl: (path: string, rev?: string) => string | undefined;
   updateNode: (
     id: string,
@@ -355,14 +370,87 @@ function GeneratorNode({ id, data, selected }: NodeProps<FlowNode>) {
     const timer = setTimeout(() => forceTick((x) => x + 1), RUN_STALE_MS - (Date.now() - updatedMs) + 500);
     return () => clearTimeout(timer);
   }, [diskRunning, localRunning, stale, updatedMs]);
-  const mediaKind = data.data.media_kind === "video" ? "video" : "image";
+  const mediaKind: MediaKind = data.data.media_kind === "video" ? "video" : "image";
   const provider = typeof data.data.provider === "string" ? data.data.provider : "";
-  const model = typeof data.data.model === "string" ? data.data.model : "gpt-image-2";
-  const size = typeof data.data.size === "string" ? data.data.size : "1024x1024";
+  const storedModel =
+    typeof data.data.model === "string"
+      ? data.data.model
+      : mediaKind === "video"
+        ? DEFAULT_VIDEO_MODEL
+        : DEFAULT_IMAGE_MODEL;
+  const effectiveModel =
+    storedModel.trim() || (mediaKind === "video" ? DEFAULT_VIDEO_MODEL : DEFAULT_IMAGE_MODEL);
+  const presets = mediaKind === "video" ? VIDEO_MODEL_PRESETS : IMAGE_MODEL_PRESETS;
+  const isPresetModel = presets.some((p) => p.id === storedModel);
+  const [customModelMode, setCustomModelMode] = useState(!isPresetModel);
+  useEffect(() => {
+    if (!isPresetModel) setCustomModelMode(true);
+  }, [isPresetModel]);
+
+  const caps = getModelCapabilities(mediaKind, effectiveModel);
+  const upstream = ctx.upstreamByNode.get(id) ?? { images: 0, videos: 0 };
+  const compatError = validateGeneratorState(
+    { id, type: "generator", data: data.data },
+    upstream.images,
+    upstream.videos,
+    ctx.lang,
+  );
+
+  const size = typeof data.data.size === "string" ? data.data.size : caps.defaultSize;
+  const quality =
+    typeof data.data.quality === "string" && data.data.quality ? data.data.quality : "auto";
+  const count = typeof data.data.n === "number" ? data.data.n : 1;
+  const inputFidelity =
+    typeof data.data.input_fidelity === "string" && data.data.input_fidelity
+      ? data.data.input_fidelity
+      : "low";
+
+  const videoMode: VideoMode =
+    typeof data.data.mode === "string" && caps.modes.includes(data.data.mode as VideoMode)
+      ? (data.data.mode as VideoMode)
+      : caps.defaultMode;
+  const duration =
+    typeof data.data.duration === "number" && caps.durations.includes(data.data.duration)
+      ? data.data.duration
+      : caps.defaultDuration;
+  const resolution =
+    typeof data.data.resolution === "string" && caps.resolutions.includes(data.data.resolution)
+      ? data.data.resolution
+      : caps.defaultResolution;
+  const ratio =
+    typeof data.data.ratio === "string" && caps.ratios.includes(data.data.ratio)
+      ? data.data.ratio
+      : caps.defaultRatio;
+  const generateAudio = caps.supportsAudio ? data.data.generate_audio !== false : false;
+
+  const suggestedImageMode: VideoMode =
+    upstream.images >= 3 && caps.modes.includes("multi_ref")
+      ? "multi_ref"
+      : upstream.images === 2 && caps.modes.includes("first_last")
+        ? "first_last"
+        : "i2v";
+
   return (
-    <div className={"cv-node" + (selected ? " is-selected" : "")}>
-      <Handle type="target" position={Position.Left} id="prompt" style={{ top: "36%" }} />
-      <Handle type="target" position={Position.Left} id="ref_image" style={{ top: "68%" }} />
+    <div
+      className={
+        "cv-node" +
+        (mediaKind === "video" ? " is-video-gen" : "") +
+        (selected ? " is-selected" : "")
+      }
+    >
+      <Handle type="target" position={Position.Left} id="prompt" style={{ top: "30%" }} />
+      <Handle
+        type="target"
+        position={Position.Left}
+        id="ref_image"
+        className={caps.supportsImageInput ? undefined : "is-unsupported"}
+        title={
+          caps.supportsImageInput
+            ? t.refsConnected(upstream.images, caps.maxRefImages)
+            : t.refsUnsupportedBadge
+        }
+        style={{ top: "68%" }}
+      />
       <div className="cv-node-head">
         <Sparkles />
         <input
@@ -391,49 +479,256 @@ function GeneratorNode({ id, data, selected }: NodeProps<FlowNode>) {
           <select
             className="cv-select nodrag"
             value={mediaKind}
-            onChange={(e) =>
-              ctx.updateNode(id, { data: { media_kind: e.target.value as "image" | "video" } })
-            }
+            onChange={(e) => {
+              const nextKind = e.target.value as MediaKind;
+              const nextModel = nextKind === "video" ? DEFAULT_VIDEO_MODEL : DEFAULT_IMAGE_MODEL;
+              const patch = normalizeGeneratorDataForModel(nextKind, nextModel, data.data);
+              if (
+                (nextKind === "video" && provider === "api:finecat-image") ||
+                (nextKind === "image" && provider === "api:finecat-video")
+              ) {
+                patch.provider = "";
+              }
+              setCustomModelMode(false);
+              ctx.updateNode(id, { data: patch });
+            }}
           >
             <option value="image">{t.mediaImage}</option>
             <option value="video">{t.mediaVideo}</option>
           </select>
         </div>
+
+        <div className="cv-field-row">
+          <label>{t.fieldModel}</label>
+          <select
+            className="cv-select nodrag"
+            value={customModelMode || !isPresetModel ? "__custom__" : storedModel}
+            onChange={(e) => {
+              const val = e.target.value;
+              if (val === "__custom__") {
+                setCustomModelMode(true);
+                return;
+              }
+              setCustomModelMode(false);
+              ctx.updateNode(id, { data: normalizeGeneratorDataForModel(mediaKind, val, data.data) });
+            }}
+          >
+            {presets.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.label}
+              </option>
+            ))}
+            <option value="__custom__">{t.customModelOption}</option>
+          </select>
+        </div>
+
+        {(customModelMode || !isPresetModel) && (
+          <div className="cv-field-row">
+            <label />
+            <input
+              className="cv-input nodrag"
+              value={storedModel}
+              placeholder={t.customModelPlaceholder}
+              onChange={(e) => {
+                const typed = e.target.value;
+                const normalized = normalizeGeneratorDataForModel(mediaKind, typed, data.data);
+                ctx.updateNode(id, { data: { ...normalized, model: typed } });
+              }}
+            />
+          </div>
+        )}
+
+        {mediaKind === "video" ? (
+          <>
+            {caps.modes.length > 0 && (
+              <div className="cv-field-row">
+                <label>{t.fieldMode}</label>
+                <div className="cv-mode-group nodrag" role="group" aria-label={t.fieldMode}>
+                  {caps.modes.map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      className={videoMode === m ? "is-active" : undefined}
+                      onClick={() => ctx.updateNode(id, { data: { mode: m } })}
+                    >
+                      {t.videoModeLabels[m]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="cv-two-col">
+              <div className="cv-mini-field">
+                <label>{t.fieldDuration}</label>
+                <select
+                  className="cv-select nodrag"
+                  value={duration}
+                  onChange={(e) => ctx.updateNode(id, { data: { duration: Number(e.target.value) } })}
+                >
+                  {caps.durations.map((sec) => (
+                    <option key={sec} value={sec}>
+                      {sec}s
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="cv-mini-field">
+                <label>{t.fieldResolution}</label>
+                <select
+                  className="cv-select nodrag"
+                  value={resolution}
+                  onChange={(e) => ctx.updateNode(id, { data: { resolution: e.target.value } })}
+                >
+                  {caps.resolutions.map((res) => (
+                    <option key={res} value={res}>
+                      {res}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="cv-two-col">
+              <div className="cv-mini-field">
+                <label>{t.fieldRatio}</label>
+                <select
+                  className="cv-select nodrag"
+                  value={ratio}
+                  onChange={(e) => ctx.updateNode(id, { data: { ratio: e.target.value } })}
+                >
+                  {caps.ratios.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {caps.supportsAudio && (
+                <label className="cv-check-field nodrag">
+                  <input
+                    type="checkbox"
+                    checked={generateAudio}
+                    onChange={(e) => ctx.updateNode(id, { data: { generate_audio: e.target.checked } })}
+                  />
+                  <span>{t.audioGenerate}</span>
+                </label>
+              )}
+            </div>
+
+            <div className={"cv-cap-meta" + (!caps.supportsImageInput ? " is-warn" : "")}>
+              <span>
+                {caps.supportsImageInput
+                  ? t.refsConnected(upstream.images, caps.maxRefImages)
+                  : t.refsUnsupportedBadge}
+              </span>
+            </div>
+
+            {videoMode === "t2v" && upstream.images > 0 && caps.supportsImageInput && !compatError && (
+              <div className="cv-inline-tip">
+                <span>{t.t2vRefsIgnoredHint(upstream.images)}</span>
+                <button
+                  type="button"
+                  className="nodrag"
+                  onClick={() => ctx.updateNode(id, { data: { mode: suggestedImageMode } })}
+                >
+                  {t.switchToI2v}
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="cv-field-row">
+              <label>{t.fieldSize}</label>
+              <select
+                className="cv-select nodrag"
+                value={size}
+                onChange={(e) => ctx.updateNode(id, { data: { size: e.target.value } })}
+              >
+                {caps.sizes.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="cv-two-col">
+              <div className="cv-mini-field">
+                <label>{t.fieldQuality}</label>
+                <select
+                  className="cv-select nodrag"
+                  value={quality}
+                  onChange={(e) =>
+                    ctx.updateNode(id, {
+                      data: { quality: e.target.value === "auto" ? null : e.target.value },
+                    })
+                  }
+                >
+                  {caps.qualities.map((q) => (
+                    <option key={q} value={q}>
+                      {q}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="cv-mini-field">
+                <label>{t.fieldCount}</label>
+                <select
+                  className="cv-select nodrag"
+                  value={count}
+                  onChange={(e) => ctx.updateNode(id, { data: { n: Number(e.target.value) } })}
+                >
+                  {caps.counts.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            {upstream.images > 0 && caps.supportsInputFidelity && (
+              <div className="cv-field-row">
+                <label>{t.fieldFidelity}</label>
+                <select
+                  className="cv-select nodrag"
+                  value={inputFidelity}
+                  onChange={(e) => ctx.updateNode(id, { data: { input_fidelity: e.target.value } })}
+                >
+                  <option value="low">
+                    {t.fidelityLow} ({t.refsConnected(upstream.images, caps.maxRefImages)})
+                  </option>
+                  <option value="high">
+                    {t.fidelityHigh} ({t.refsConnected(upstream.images, caps.maxRefImages)})
+                  </option>
+                </select>
+              </div>
+            )}
+          </>
+        )}
+
         <div className="cv-field-row">
           <label>{t.fieldProvider}</label>
           <input
             className="cv-input nodrag"
             value={provider}
+            placeholder={t.providerAutoPlaceholder}
             title={t.providerTitle}
             onChange={(e) => ctx.updateNode(id, { data: { provider: e.target.value } })}
           />
         </div>
-        <div className="cv-field-row">
-          <label>{t.fieldModel}</label>
-          <input
-            className="cv-input nodrag"
-            value={model}
-            onChange={(e) => ctx.updateNode(id, { data: { model: e.target.value } })}
-          />
-        </div>
-        <div className="cv-field-row">
-          <label>{t.fieldSize}</label>
-          <select
-            className="cv-select nodrag"
-            value={size}
-            onChange={(e) => ctx.updateNode(id, { data: { size: e.target.value } })}
-          >
-            <option value="1024x1024">1024x1024</option>
-            <option value="1536x1024">1536x1024</option>
-            <option value="1024x1536">1024x1536</option>
-            <option value="auto">auto</option>
-          </select>
-        </div>
+
+        {compatError && (
+          <div className="cv-compat-warn" role="alert">
+            <AlertTriangle />
+            <span>{compatError}</span>
+          </div>
+        )}
         {data.error && <div className="cv-error-box">{data.error}</div>}
         <button
           className="cv-run-btn nodrag"
-          disabled={running || ctx.isRemote}
-          title={ctx.isRemote ? t.remoteRunTooltip : t.localRunTooltip}
+          disabled={running || ctx.isRemote || !!compatError}
+          title={compatError || (ctx.isRemote ? t.remoteRunTooltip : t.localRunTooltip)}
           onClick={() => ctx.runNode(id)}
         >
           {running ? <Loader2 className="cv-spin" /> : <Play />}
@@ -901,6 +1196,42 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
 
   const onConnect = useCallback(
     (connection: Connection) => {
+      if (!connection.source || !connection.target) return;
+      const sourceNode = nodesRef.current.find((n) => n.id === connection.source);
+      const targetNode = nodesRef.current.find((n) => n.id === connection.target);
+      const alreadyConnected = edgesRef.current.some(
+        (e) => e.source === connection.source && e.target === connection.target,
+      );
+      if (alreadyConnected) return;
+
+      const nodeTypeById = new Map(nodesRef.current.map((n) => [n.id, n.type ?? n.data.nodeType]));
+      const existingImageSources = new Set<string>();
+      for (const e of edgesRef.current) {
+        if (e.target === connection.target && nodeTypeById.get(e.source) === "image") {
+          existingImageSources.add(e.source);
+        }
+      }
+
+      const verdict = validateGeneratorEdge(
+        sourceNode
+          ? { id: sourceNode.id, type: sourceNode.type ?? sourceNode.data.nodeType, data: sourceNode.data.data }
+          : undefined,
+        targetNode
+          ? { id: targetNode.id, type: targetNode.type ?? targetNode.data.nodeType, data: targetNode.data.data }
+          : undefined,
+        existingImageSources.size,
+        store.lang,
+      );
+
+      if (!verdict.ok) {
+        const reason = verdict.reason ?? store.t.nodeExecutionFailed;
+        setError(reason);
+        store.error = reason;
+        store.changed();
+        return;
+      }
+
+      setError("");
       setEdges((eds) =>
         addEdge(
           {
@@ -910,9 +1241,25 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
           eds,
         ),
       );
+      if (verdict.nextMode && targetNode) {
+        setNodes((nds) =>
+          nds.map((n) =>
+            n.id !== targetNode.id
+              ? n
+              : {
+                  ...n,
+                  data: {
+                    ...n.data,
+                    data: { ...n.data.data, mode: verdict.nextMode },
+                    updated_at: nowIso(),
+                  },
+                },
+          ),
+        );
+      }
       scheduleSave();
     },
-    [scheduleSave],
+    [scheduleSave, store],
   );
 
   const onSelectionChange = useCallback(
@@ -1002,6 +1349,30 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
 
   const runNode = useCallback(
     async (nodeId: string) => {
+      const targetNode = nodesRef.current.find((n) => n.id === nodeId);
+      if (targetNode) {
+        const nodeTypeById = new Map(nodesRef.current.map((n) => [n.id, n.type ?? n.data.nodeType]));
+        const imgSources = new Set<string>();
+        const vidSources = new Set<string>();
+        for (const e of edgesRef.current) {
+          if (e.target !== nodeId) continue;
+          const srcType = nodeTypeById.get(e.source);
+          if (srcType === "image") imgSources.add(e.source);
+          if (srcType === "video") vidSources.add(e.source);
+        }
+        const compatErr = validateGeneratorState(
+          { id: targetNode.id, type: targetNode.type ?? targetNode.data.nodeType, data: targetNode.data.data },
+          imgSources.size,
+          vidSources.size,
+          store.lang,
+        );
+        if (compatErr) {
+          setError(compatErr);
+          store.error = compatErr;
+          store.changed();
+          return;
+        }
+      }
       if (dirtyRef.current) await flushSave();
       else await saveChainRef.current;
       const gen = sessionGenRef.current;
@@ -1095,12 +1466,31 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
     [],
   );
 
+  const upstreamByNode = useMemo(() => {
+    const nodeTypeById = new Map(nodes.map((n) => [n.id, n.type ?? n.data.nodeType]));
+    const counts = new Map<string, { images: number; videos: number }>();
+    const seenPairs = new Set<string>();
+    for (const e of edges) {
+      const pairKey = `${e.source}->${e.target}`;
+      if (seenPairs.has(pairKey)) continue;
+      seenPairs.add(pairKey);
+      const srcType = nodeTypeById.get(e.source);
+      if (srcType !== "image" && srcType !== "video") continue;
+      const entry = counts.get(e.target) ?? { images: 0, videos: 0 };
+      if (srcType === "image") entry.images += 1;
+      if (srcType === "video") entry.videos += 1;
+      counts.set(e.target, entry);
+    }
+    return counts;
+  }, [nodes, edges]);
+
   const actions = useMemo<CanvasActions>(
     () => ({
       store,
       lang: store.lang,
       isRemote: !!store.space.remote,
       runningIds,
+      upstreamByNode,
       resolveMediaUrl,
       updateNode,
       deleteNode,
@@ -1109,7 +1499,18 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
       revealFile,
       openLightbox: (path, url) => setLightbox({ path, url }),
     }),
-    [store, store.lang, runningIds, resolveMediaUrl, updateNode, deleteNode, runNode, locateFile, revealFile],
+    [
+      store,
+      store.lang,
+      runningIds,
+      upstreamByNode,
+      resolveMediaUrl,
+      updateNode,
+      deleteNode,
+      runNode,
+      locateFile,
+      revealFile,
+    ],
   );
   const { t } = store;
 
@@ -1154,6 +1555,13 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
           <span className="canvas-meta" title={canvasPath}>
             {basename(projectRoot)}/.lightty/canvas.json
           </span>
+          <button
+            title={t.openMediaSettingsTitle}
+            onClick={() => store.openSettings("media")}
+          >
+            <Settings />
+            {t.openMediaSettings}
+          </button>
           <button
             title={t.mcpSetupTooltip}
             onClick={() => setShowMcpHelp((v) => !v)}

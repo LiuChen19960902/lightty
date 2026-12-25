@@ -7,13 +7,19 @@ export interface CanvasNodeData {
   // image / video
   path?: string;
   caption?: string;
-  // generator
+  // generator (image & video)
   media_kind?: "image" | "video";
   provider?: string;
   model?: string;
   size?: string;
   quality?: string | null;
   n?: number;
+  input_fidelity?: "low" | "high" | string;
+  mode?: "t2v" | "i2v" | "first_last" | "multi_ref" | string;
+  duration?: number;
+  resolution?: string;
+  ratio?: string;
+  generate_audio?: boolean;
   prompt?: string;
   [key: string]: unknown;
 }
