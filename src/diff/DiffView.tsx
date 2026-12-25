@@ -8,21 +8,22 @@ const INITIAL_RENDER_LIMIT = 2500;
 
 export function DiffView({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
   const diff = tab.diff!;
+  const { t } = store;
   const [showAll, setShowAll] = useState(false);
   const parsed = useMemo(() => parseUnifiedDiff(diff.diff), [diff.diff]);
   const unifiedRows = showAll ? parsed.lines : parsed.lines.slice(0, INITIAL_RENDER_LIMIT);
   const splitRows = showAll ? parsed.split : parsed.split.slice(0, INITIAL_RENDER_LIMIT);
   const clipped = !showAll && (diff.layout === "unified" ? parsed.lines.length : parsed.split.length) > INITIAL_RENDER_LIMIT;
   const statusLabel = diff.untracked
-    ? "未跟踪"
+    ? t.untracked
     : diff.staged
-      ? "已暂存"
+      ? t.staged
       : diff.status === "D"
-        ? "已删除"
-        : "工作区变更";
+        ? t.deleted
+        : t.workingTree;
 
   return (
-    <section className="diff-pane" aria-label="Git Diff 视图">
+    <section className="diff-pane" aria-label={t.gitDiffView}>
       <div className="diff-bar">
         <GitCompareArrows />
         <span className="file-path" title={diff.relPath}>
@@ -35,10 +36,10 @@ export function DiffView({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
             <em className="del">-{parsed.removed}</em>
           </span>
         )}
-        <div className="mode-group" role="group" aria-label="对比排版">
+        <div className="mode-group" role="group" aria-label={t.diffLayout}>
           <button
             aria-pressed={diff.layout === "unified"}
-            title="统一视图"
+            title={t.unifiedView}
             onClick={() => {
               diff.layout = "unified";
               store.changed();
@@ -48,7 +49,7 @@ export function DiffView({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
           </button>
           <button
             aria-pressed={diff.layout === "split"}
-            title="左右并排对比"
+            title={t.splitDiffView}
             onClick={() => {
               diff.layout = "split";
               store.changed();
@@ -57,11 +58,11 @@ export function DiffView({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
             <Columns2 />
           </button>
         </div>
-        <button title="刷新 Diff" onClick={() => store.run(store.refreshDiff(tab))}>
+        <button title={t.refreshDiff} onClick={() => store.run(store.refreshDiff(tab))}>
           <RefreshCw />
         </button>
         {diff.status !== "D" && (
-          <button title="打开源文件编辑" onClick={() => store.run(store.openFile(tab.path))}>
+          <button title={t.openSourceInEditor} onClick={() => store.run(store.openFile(tab.path))}>
             <FileCode2 />
           </button>
         )}
@@ -70,36 +71,36 @@ export function DiffView({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
       {diff.truncated && (
         <div className="notice">
           <AlertCircle />
-          差异内容超过 512 KiB，仅展示前部内容。
+          {t.diffTruncatedNotice}
         </div>
       )}
       {clipped && (
         <div className="notice">
           <AlertCircle />
-          差异行数较多，当前仅渲染前 {INITIAL_RENDER_LIMIT} 行以保持流畅。
-          <button onClick={() => setShowAll(true)}>展开全部</button>
+          {t.largeDiffNotice(INITIAL_RENDER_LIMIT)}
+          <button onClick={() => setShowAll(true)}>{t.showAll}</button>
         </div>
       )}
 
       {diff.loading ? (
-        <div className="empty">正在读取差异…</div>
+        <div className="empty">{t.loadingDiff}</div>
       ) : diff.error ? (
         <div className="empty">
           <AlertCircle />
-          <strong>无法加载 Diff</strong>
+          <strong>{t.failedLoadDiff}</strong>
           <span>{diff.error}</span>
         </div>
       ) : diff.isBinary ? (
         <div className="empty">
           <FileCode2 />
-          <strong>二进制文件差异</strong>
-          <span>Git 检测到二进制内容变更，无法按文本行展示。</span>
+          <strong>{t.binaryFileDiff}</strong>
+          <span>{t.binaryDiffDesc}</span>
         </div>
       ) : !parsed.lines.length ? (
         <div className="empty">
           <GitCompareArrows />
-          <strong>没有文本差异</strong>
-          <span>该文件当前与基线一致。</span>
+          <strong>{t.noTextDifferences}</strong>
+          <span>{t.fileMatchesBaseline}</span>
         </div>
       ) : diff.layout === "unified" ? (
         <div className="diff-scroll">

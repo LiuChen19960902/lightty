@@ -63,11 +63,11 @@ fn terminal(distro: &str, dir: &str, wt: Option<PathBuf>, remote: Option<&PtyRem
         let mut cmd = Command::new(WSL);
         cmd.args(["-d", distro, "--cd", local]);
         #[cfg(windows)]
-        cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE：图形宿主没有可继承的控制台。
+        cmd.creation_flags(0x00000010); // CREATE_NEW_CONSOLE: GUI host has no console to inherit.
         cmd
     };
     if let Some(remote) = remote {
-        let cwd: GuestPosixPath = dir.try_into().expect("目录来自已验证的绝对路径");
+        let cwd: GuestPosixPath = dir.try_into().expect("directory comes from a validated absolute path");
         let (program, args) = remote.command(Some(&cwd));
         command.args([
             "--exec",
@@ -112,11 +112,11 @@ fn windows_path(distro: &str, path: &str) -> io::Result<String> {
     {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "路径无法映射到资源管理器",
+            "Path cannot be mapped to Windows Explorer",
         ));
     }
     let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
-    // /mnt/<单字母盘符>(/...) 是 WSL drvfs 挂载的 Windows 盘符；经 \\wsl.localhost\...\mnt\<drive> 回环会被 Windows 拒绝访问，须还原为原生盘符路径。
+    // /mnt/<single-letter-drive>(/...) is a WSL drvfs mount; looping back via \\wsl.localhost\...\mnt\<drive> is denied by Windows, so restore the native drive path.
     if let Some((&"mnt", rest)) = segments.split_first()
         && let Some((&drive, tail)) = rest.split_first()
         && drive.len() == 1
@@ -139,7 +139,7 @@ fn windows_path(distro: &str, path: &str) -> io::Result<String> {
 fn explorer_arg(distro: &str, path: &str, is_dir: bool) -> io::Result<String> {
     let win_path = windows_path(distro, path)?;
     Ok(if is_dir {
-        // 盘符根目录如 E:\ 末尾带反斜杠，不包双引号以避免 Windows 命令行把 \" 误解析为转义引号。
+        // Drive roots like E:\ end with a backslash; omit quotes so Windows command-line parsing does not treat \" as an escaped quote.
         if win_path.ends_with('\\') {
             win_path
         } else {
@@ -167,7 +167,7 @@ pub fn show_in_explorer(distro: &str, path: &GuestPosixPath, is_dir: bool) -> io
 }
 
 fn web_url(input: &str) -> io::Result<Url> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "仅允许 HTTP 或 HTTPS 网址");
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "Only HTTP or HTTPS URLs are allowed");
     let url = Url::parse(input).map_err(|_| invalid())?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.has_host()
@@ -189,7 +189,7 @@ pub fn open_external_url(input: &str) -> io::Result<()> {
         use std::ptr::{null, null_mut};
         use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
         let address: Vec<_> = url.as_str().encode_utf16().chain([0]).collect();
-        // 指针在调用期间有效，传入的唯一参数是校验并规范化后的网址。
+        // Pointer stays valid for the duration of the call; the sole argument is a validated, normalized URL.
         let code = unsafe {
             ShellExecuteW(
                 null_mut(),
@@ -201,7 +201,7 @@ pub fn open_external_url(input: &str) -> io::Result<()> {
             )
         } as isize;
         if code <= 32 {
-            return Err(io::Error::other(format!("浏览器启动失败 ({code})")));
+            return Err(io::Error::other(format!("Failed to launch browser ({code})")));
         }
         Ok(())
     }
@@ -294,7 +294,7 @@ mod tests {
             explorer_arg("My WSL", "/mnt/d/Desktop/a b.txt", false).unwrap(),
             r#"/select,"D:\Desktop\a b.txt""#
         );
-        // /mnt/wsl 等多字符目录不是 Windows 盘符，应保持 UNC 路径。
+        // Multi-character directories like /mnt/wsl are not Windows drive letters and should remain UNC paths.
         assert_eq!(
             explorer_arg("My WSL", "/mnt/wsl/docker", true).unwrap(),
             r#""\\wsl.localhost\My WSL\mnt\wsl\docker""#

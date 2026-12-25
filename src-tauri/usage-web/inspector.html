@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="icon" href="data:," />
-  <title>AI Agent 用量与行为审计</title>
+  <title>Claude Environment Behavior Audit</title>
   <link rel="stylesheet" href="./shared/tokens.css" />
   <link rel="stylesheet" href="./inspector.css" />
   <link rel="stylesheet" href="./root-tokens.css" />
@@ -18,45 +18,46 @@
       <div class="brand">
         <span class="status-dot is-safe" id="topDot"></span>
         <div class="brand-copy">
-          <span class="brand-title">AI Agent 用量与行为审计</span>
-          <span class="brand-sub tabular" id="topSub">严格只读 · 正在加载…</span>
+          <span class="brand-title" data-i18n="brandTitle">Claude Environment Behavior Audit</span>
+          <span class="brand-sub tabular" id="topSub" data-i18n="topSubLoading">Read-only · Loading...</span>
         </div>
       </div>
 
-      <!-- 3-Segment Sliding Nav -->
-      <nav class="segmented nav-seg no-drag" id="navSwitch" role="tablist" aria-label="审计视图">
+      <!-- 4-Segment Sliding Nav -->
+      <nav class="segmented nav-seg no-drag" id="navSwitch" role="tablist" aria-label="Audit views" data-i18n-aria="navAria">
         <span class="segmented-thumb"></span>
-        <button class="seg-btn is-active" data-tab="overview" role="tab" aria-selected="true">行为总览</button>
-        <button class="seg-btn" data-tab="tools" role="tab" aria-selected="false">工具参数审计 <span class="nav-count tabular" id="navToolsCount"></span></button>
-        <button class="seg-btn" data-tab="rootTokens" role="tab" aria-selected="false">多 Agent Token</button>
+        <button class="seg-btn is-active" data-tab="overview" role="tab" aria-selected="true" data-i18n="navOverview">Overview</button>
+        <button class="seg-btn" data-tab="tools" role="tab" aria-selected="false"><span data-i18n="navTools">Tool Audit</span><span class="nav-count tabular" id="navToolsCount"></span></button>
+        <button class="seg-btn" data-tab="singbox" role="tab" aria-selected="false"><span data-i18n="navSingbox">sing-box Egress</span><span class="nav-count tabular" id="navSbCount"></span></button>
+        <button class="seg-btn" data-tab="rootTokens" role="tab" aria-selected="false" data-i18n="navRootTokens">Root Token</button>
       </nav>
 
       <!-- Right Global Controls -->
       <div class="top-controls no-drag">
         <div class="tz-control-wrap" id="tzControlWrap">
-          <div class="segmented" id="tzSwitch" role="tablist" aria-label="展示时区">
+          <div class="segmented" id="tzSwitch" role="tablist" aria-label="Display timezone" data-i18n-aria="tzAria">
             <span class="segmented-thumb"></span>
-            <button class="seg-btn is-active" data-slot="local" role="tab" aria-selected="true" id="tzLocalBtn">本地</button>
+            <button class="seg-btn is-active" data-slot="local" role="tab" aria-selected="true" id="tzLocalBtn">Local</button>
             <button class="seg-btn" data-slot="alt" role="tab" aria-selected="false" id="tzAltBtn">UTC</button>
           </div>
-          <button class="icon-btn tz-config-btn" id="tzConfigBtn" title="设置自定义对比时区" aria-label="设置自定义对比时区" aria-expanded="false" aria-controls="tzPopover">
+          <button class="icon-btn tz-config-btn" id="tzConfigBtn" title="Configure custom comparison timezone" aria-label="Configure custom comparison timezone" data-i18n-title="tzConfigTitle" data-i18n-aria="tzConfigAria" aria-expanded="false" aria-controls="tzPopover">
             <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18"/><path d="M12 3a14 14 0 0 0 0 18"/></svg>
           </button>
-          <div class="tz-popover" id="tzPopover" role="dialog" aria-label="设置对比时区" hidden>
+          <div class="tz-popover" id="tzPopover" role="dialog" aria-label="Comparison timezone settings" data-i18n-aria="tzPopoverAria" hidden>
             <div class="tz-popover-head">
-              <span class="tz-popover-title">自定义对比时区</span>
+              <span class="tz-popover-title" data-i18n="tzPopoverTitle">Custom Comparison Timezone</span>
               <span class="tz-popover-cur tabular" id="tzPopoverCurrent">UTC</span>
             </div>
             <div class="tz-preset-grid" id="tzPresetGrid"></div>
             <form class="tz-custom-form" id="tzCustomForm">
-              <input type="text" id="tzCustomInput" placeholder="输入 IANA 时区，如 Europe/Paris" autocomplete="off" spellcheck="false" />
-              <button type="submit" class="mini-btn is-active">应用</button>
+              <input type="text" id="tzCustomInput" placeholder="Enter IANA timezone, e.g. Europe/Paris" data-i18n-placeholder="tzCustomPlaceholder" autocomplete="off" spellcheck="false" />
+              <button type="submit" class="mini-btn is-active" data-i18n="tzCustomApply">Apply</button>
             </form>
             <div class="tz-custom-err" id="tzCustomErr" hidden></div>
           </div>
         </div>
 
-        <button class="icon-btn" id="refreshBtn" title="增量刷新（不重置当前筛选）" aria-label="刷新数据">
+        <button class="icon-btn" id="refreshBtn" title="Incremental refresh (preserves current filters)" aria-label="Refresh data" data-i18n-title="refreshTitle" data-i18n-aria="refreshAria">
           <svg id="refreshIcon" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
         </button>
       </div>
@@ -70,27 +71,27 @@
           <!-- KPI Row (5 crisp cards) -->
           <div class="ov-kpis">
             <div class="ov-card">
-              <div class="ov-label">活跃天数（<span id="ovTzName">本地</span>）</div>
+              <div class="ov-label"><span data-i18n="ovActiveDaysPrefix">Active Days (</span><span id="ovTzName">Local</span><span data-i18n="ovActiveDaysSuffix">)</span></div>
               <div class="ov-val tabular" id="ovDays">—</div>
               <div class="ov-sub tabular" id="ovDaysRange">—</div>
             </div>
             <div class="ov-card">
-              <div class="ov-label">有效会话</div>
+              <div class="ov-label" data-i18n="ovActiveSessions">Active Sessions</div>
               <div class="ov-val tabular" id="ovSessions">—</div>
               <div class="ov-sub tabular" id="ovSessionsSub">—</div>
             </div>
             <div class="ov-card">
-              <div class="ov-label">去重 Token 总量</div>
+              <div class="ov-label" data-i18n="ovDedupTokens">Deduplicated Tokens</div>
               <div class="ov-val tabular" id="ovTokens">—</div>
               <div class="ov-sub tabular" id="ovTokensSub">—</div>
             </div>
-            <div class="ov-card ov-card-payback" id="ovCostCard">
-              <div class="ov-label">预估 API 价值</div>
-              <div class="ov-val tabular" id="ovCost">—</div>
-              <div class="ov-sub tabular" id="ovCostSub">—</div>
+            <div class="ov-card ov-card-payback" id="ovPaybackCard">
+              <div class="ov-label" id="ovPaybackLabel">Estimated API Value</div>
+              <div class="ov-val tabular" id="ovPayback">—</div>
+              <div class="ov-sub tabular" id="ovPaybackSub">—</div>
             </div>
             <div class="ov-card ov-card-status" id="ovSafetyCard">
-              <div class="ov-label">工具安全审计</div>
+              <div class="ov-label" data-i18n="ovSafetyLabel">Claude Environment Audit</div>
               <div class="ov-val tabular" id="ovSafetyVal">—</div>
               <div class="ov-sub tabular" id="ovSafetySub">—</div>
             </div>
@@ -102,29 +103,29 @@
             <div class="panel">
               <div class="panel-head">
                 <div>
-                  <h2 class="panel-title">每日活动时段趋势（<span id="chartTzLabel">本地时间</span>）</h2>
-                  <p class="panel-desc">每条细线代表一天，浅蓝带为常规活跃时段；橙点为常规外异常时段，点击直达排查</p>
+                  <h2 class="panel-title"><span data-i18n="trendTitlePrefix">Daily Activity Trend (</span><span id="chartTzLabel">Local Time</span><span data-i18n="trendTitleSuffix">)</span></h2>
+                  <p class="panel-desc" data-i18n="trendDesc">Each line represents one day; shaded blue marks routine hours; orange dots mark off-hours anomalies (click to inspect)</p>
                 </div>
                 <span class="badge badge-neutral tabular" id="chartAnomalyBadge">—</span>
               </div>
 
               <div class="trend-controls">
                 <div class="trend-mode-pills" id="trendModePills">
-                  <button class="mini-btn is-active" data-mode="all">全部天数</button>
-                  <button class="mini-btn" data-mode="anomaly" id="trendAnomalyBtn">仅看异常时段</button>
-                  <button class="mini-btn" data-mode="latest" id="trendLatestBtn">最近一天</button>
+                  <button class="mini-btn is-active" data-mode="all" data-i18n="trendAllDays">All Days</button>
+                  <button class="mini-btn" data-mode="anomaly" id="trendAnomalyBtn" data-i18n="trendAnomaliesOnly">Anomalies Only</button>
+                  <button class="mini-btn" data-mode="latest" id="trendLatestBtn" data-i18n="trendLatestDay">Latest Day</button>
                 </div>
                 <div class="trend-legend">
-                  <span class="leg-item"><span class="leg-line leg-latest"></span>最近一天</span>
-                  <span class="leg-item"><span class="leg-line leg-anom"></span>含常规外时段</span>
-                  <span class="leg-item"><span class="leg-line leg-norm"></span>常规日</span>
+                  <span class="leg-item"><span class="leg-line leg-latest"></span><span data-i18n="legLatest">Latest Day</span></span>
+                  <span class="leg-item"><span class="leg-line leg-anom"></span><span data-i18n="legAnom">Off-Hours Day</span></span>
+                  <span class="leg-item"><span class="leg-line leg-norm"></span><span data-i18n="legNorm">Routine Day</span></span>
                 </div>
               </div>
 
               <div class="trend-wrap" id="trendWrap">
                 <div class="trend-crosshair" id="trendCrosshair"></div>
                 <div class="trend-tooltip tabular" id="trendTooltip"></div>
-                <svg class="trend-svg" id="trendSvg" viewBox="0 0 600 184" preserveAspectRatio="none" aria-label="每日24小时活动折线图"></svg>
+                <svg class="trend-svg" id="trendSvg" viewBox="0 0 600 184" preserveAspectRatio="none" aria-label="Daily 24-hour activity line chart" data-i18n-aria="trendSvgAria"></svg>
                 <div class="trend-xaxis tabular" id="trendXAxis">
                   <span>00</span><span>03</span><span>06</span><span>09</span><span>12</span><span>15</span><span>18</span><span>21</span><span>23</span>
                 </div>
@@ -135,8 +136,8 @@
             <div class="panel">
               <div class="panel-head">
                 <div>
-                  <h2 class="panel-title">模型使用次数分布</h2>
-                  <p class="panel-desc">按主会话与子代理拆分，点击模型可查看对应工具行为</p>
+                  <h2 class="panel-title" data-i18n="modelTitle">Model Call Distribution</h2>
+                  <p class="panel-desc" data-i18n="modelDesc">Split by main session vs. subagent; click a model to inspect its tool calls</p>
                 </div>
                 <span class="badge badge-neutral tabular" id="modelCountBadge">—</span>
               </div>
@@ -149,8 +150,8 @@
             <div class="panel">
               <div class="panel-head">
                 <div>
-                  <h2 class="panel-title">活跃日期热力图</h2>
-                  <p class="panel-desc">悬停联动高亮上方对应日折线，点击格子查看当天全部工具参数</p>
+                  <h2 class="panel-title" data-i18n="heatmapTitle">Active Day Heatmap</h2>
+                  <p class="panel-desc" data-i18n="heatmapDesc">Hover to highlight that day's curve above; click a cell to inspect all tool calls for that day</p>
                 </div>
                 <span class="badge badge-neutral tabular" id="heatmapStreakBadge">—</span>
               </div>
@@ -159,20 +160,20 @@
                 <div class="heatmap-months tabular" id="heatmapMonths"></div>
                 <div class="heatmap-body">
                   <div class="heatmap-weekdays">
-                    <span>一</span><span></span><span>三</span><span></span><span>五</span><span></span><span>日</span>
+                    <span data-i18n="heatmapMon">Mon</span><span></span><span data-i18n="heatmapWed">Wed</span><span></span><span data-i18n="heatmapFri">Fri</span><span></span><span data-i18n="heatmapSun">Sun</span>
                   </div>
                   <div class="heatmap-grid" id="heatmapGrid"></div>
                 </div>
                 <div class="heatmap-foot">
-                  <span class="heatmap-note"><span class="hm-anom-sample"></span>橙框代表含常规外时段</span>
+                  <span class="heatmap-note"><span class="hm-anom-sample"></span><span data-i18n="heatmapNote">Orange outline indicates off-hours activity</span></span>
                   <div class="heatmap-scale">
-                    <span>少</span>
+                    <span data-i18n="less">Less</span>
                     <span class="hm-cell lv-0"></span>
                     <span class="hm-cell lv-1"></span>
                     <span class="hm-cell lv-2"></span>
                     <span class="hm-cell lv-3"></span>
                     <span class="hm-cell lv-4"></span>
-                    <span>多</span>
+                    <span data-i18n="more">More</span>
                   </div>
                 </div>
               </div>
@@ -181,8 +182,8 @@
             <div class="panel">
               <div class="panel-head">
                 <div>
-                  <h2 class="panel-title">会话记录</h2>
-                  <p class="panel-desc">点击任意会话直接进入其完整工具参数时间线</p>
+                  <h2 class="panel-title" data-i18n="sessionsTitle">Sessions</h2>
+                  <p class="panel-desc" data-i18n="sessionsDesc">Click any session to jump straight to its full tool-argument timeline</p>
                 </div>
               </div>
               <div class="sessions-list" id="sessionsList"></div>
@@ -194,23 +195,23 @@
       <!-- VIEW 2: TOOL AUDIT WORKBENCH -->
       <section class="view" id="view-tools" data-view="tools">
         <div class="tools-toolbar">
-          <div class="filter-pills" id="riskPills" role="group" aria-label="风险筛选">
-            <button class="pill-btn is-active" data-risk="all">全部 <span class="pill-num tabular" id="cntAll">0</span></button>
-            <button class="pill-btn pill-high" data-risk="high">高危告警 <span class="pill-num tabular" id="cntHigh">0</span></button>
-            <button class="pill-btn pill-med" data-risk="browser">浏览器调用 <span class="pill-num tabular" id="cntBrowser">0</span></button>
-            <button class="pill-btn pill-low" data-risk="net">外网 / 代理 <span class="pill-num tabular" id="cntNet">0</span></button>
-            <button class="pill-btn pill-err" data-risk="error">仅报错 <span class="pill-num tabular" id="cntErr">0</span></button>
+          <div class="filter-pills" id="riskPills" role="group" aria-label="Risk filters" data-i18n-aria="riskAria">
+            <button class="pill-btn is-active" data-risk="all"><span data-i18n="pillAll">All</span><span class="pill-num tabular" id="cntAll">0</span></button>
+            <button class="pill-btn pill-high" data-risk="high"><span data-i18n="pillHigh">High Risk</span><span class="pill-num tabular" id="cntHigh">0</span></button>
+            <button class="pill-btn pill-med" data-risk="browser"><span data-i18n="pillBrowser">Browser</span><span class="pill-num tabular" id="cntBrowser">0</span></button>
+            <button class="pill-btn pill-low" data-risk="net"><span data-i18n="pillNet">Network / Proxy</span><span class="pill-num tabular" id="cntNet">0</span></button>
+            <button class="pill-btn pill-err" data-risk="error"><span data-i18n="pillErr">Errors Only</span><span class="pill-num tabular" id="cntErr">0</span></button>
           </div>
 
           <div class="tools-right-controls">
-            <select class="tool-select" id="toolNameSelect" aria-label="按工具名称筛选">
-              <option value="">全部工具名称</option>
+            <select class="tool-select" id="toolNameSelect" aria-label="Filter by tool name" data-i18n-aria="toolSelectAria">
+              <option value="" data-i18n="allToolNames">All Tool Names</option>
             </select>
 
             <div class="search-box">
               <svg class="search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-              <input type="text" id="searchInput" placeholder="搜索工具名、参数、域名… (Ctrl+F)" autocomplete="off" spellcheck="false" />
-              <button class="search-clear" id="searchClear" title="清空搜索" aria-label="清空搜索">×</button>
+              <input type="text" id="searchInput" placeholder="Search tools, args, domains... (Ctrl+F)" data-i18n-placeholder="searchPlaceholder" autocomplete="off" spellcheck="false" />
+              <button class="search-clear" id="searchClear" title="Clear search" aria-label="Clear search" data-i18n-title="clearSearchTitle" data-i18n-aria="clearSearchTitle">×</button>
             </div>
           </div>
         </div>
@@ -222,8 +223,8 @@
         <div class="workbench" id="workbench">
           <div class="list-pane">
             <div class="list-header tabular">
-              <span id="matchSummary">共 0 条工具调用</span>
-              <span class="list-kbd">↑ ↓ 切换 · 点击或 Esc 收起详情</span>
+              <span id="matchSummary" data-i18n="matchSummaryInitial">0 tool calls</span>
+              <span class="list-kbd" data-i18n="listKbdHint">↑ ↓ Navigate · Click or Esc to close details</span>
             </div>
             <div class="vlist-viewport" id="vlistViewport" tabindex="0">
               <div class="vlist-spacer" id="vlistSpacer"></div>
@@ -232,14 +233,14 @@
           </div>
 
           <!-- Slide-Over Parameter Inspector -->
-          <aside class="detail-drawer" id="detailDrawer" aria-label="工具调用完整参数检查器">
+          <aside class="detail-drawer" id="detailDrawer" aria-label="Full tool-call parameter inspector" data-i18n-aria="drawerAria">
             <div class="detail-inner" id="detailInner">
               <div class="detail-head">
                 <div class="detail-title-row">
                   <span class="tool-chip" id="dToolName">—</span>
                   <span class="detail-time tabular" id="dTime">—</span>
                 </div>
-                <button class="icon-btn" id="dCloseBtn" title="收起详情 (Esc)" aria-label="收起详情">
+                <button class="icon-btn" id="dCloseBtn" title="Close details (Esc)" aria-label="Close details" data-i18n-title="closeDetailsTitle" data-i18n-aria="closeDetailsAria">
                   <svg viewBox="0 0 24 24"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
                 </button>
               </div>
@@ -249,32 +250,41 @@
               <div class="detail-body" id="detailBody">
                 <!-- Risk diagnosis (hidden when none) -->
                 <div class="detail-section detail-risk-box" id="dRiskBox" hidden>
-                  <div class="section-label">安全与隔离诊断</div>
+                  <div class="section-label" data-i18n="riskDiagLabel">Security &amp; Isolation Diagnosis</div>
                   <div class="risk-tags-row" id="dRiskTags"></div>
                   <ul class="risk-reasons" id="dRiskReasons"></ul>
                   <div class="chromium-check" id="dChromiumCheck" hidden></div>
                 </div>
 
-                <!-- Full Untruncated Parameters (immediately visible above the fold!) -->
+                <!-- Full Untruncated Parameters -->
                 <div class="detail-section detail-params-section">
                   <div class="section-head">
-                    <span class="section-label">完整调用参数</span>
+                    <span class="section-label" data-i18n="fullArgsLabel">Full Call Arguments</span>
                     <div class="param-actions">
-                      <button class="mini-btn" id="wrapBtn" title="切换自动换行">换行</button>
+                      <button class="mini-btn" id="wrapBtn" title="Toggle line wrap" data-i18n="wrapBtn" data-i18n-title="wrapTitle">Wrap</button>
                       <button class="mini-btn copy-btn" id="copyParamsBtn">
                         <svg class="copy-ico" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                         <svg class="check-ico" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>
-                        <span id="copyBtnText">复制参数</span>
+                        <span id="copyBtnText" data-i18n="copyArgs">Copy Args</span>
                       </button>
                     </div>
                   </div>
-                  <pre class="code-view selectable mono" id="dParams">加载中…</pre>
+                  <pre class="code-view selectable mono" id="dParams" data-i18n="loadingText">Loading...</pre>
                 </div>
 
                 <!-- Tool Error (hidden if not errored) -->
                 <div class="detail-section detail-err-box" id="dErrBox" hidden>
-                  <div class="section-label">执行报错返回</div>
+                  <div class="section-label" data-i18n="execErrorLabel">Execution Error Output</div>
                   <pre class="code-view err-pre selectable mono" id="dErrText"></pre>
+                </div>
+
+                <!-- Auto-correlated sing-box outbound traffic -->
+                <div class="detail-section" id="dSingBoxSection">
+                  <div class="section-head">
+                    <span class="section-label" data-i18n="corrSingboxLabel">Correlated sing-box Egress (±2 min)</span>
+                    <span class="section-sub tabular" id="dSingBoxCount">—</span>
+                  </div>
+                  <div class="sb-corr-list" id="dSingBoxList"></div>
                 </div>
               </div>
             </div>
@@ -282,47 +292,116 @@
         </div>
       </section>
 
-      <!-- VIEW 3: MULTI-AGENT TOKEN USAGE -->
+      <!-- VIEW 3: SING-BOX OUTBOUND AUDIT (DUAL-STATE: GATE vs LIVE) -->
+      <section class="view" id="view-singbox" data-view="singbox">
+        <!-- Shown when Claude sing-box isolation environment is not configured -->
+        <div class="sb-gate" id="sbGate" hidden></div>
+
+        <!-- Shown when Claude sing-box isolation environment is active -->
+        <div class="sb-layout" id="sbLive" hidden>
+          <div class="sb-banner" id="sbBanner">
+            <div class="sb-banner-left">
+              <span class="status-dot is-safe" id="sbBannerDot"></span>
+              <div>
+                <div class="sb-banner-title" id="sbBannerTitle" data-i18n="sbDefaultTitle">Claude Environment Egress Audit</div>
+                <div class="sb-banner-sub tabular" id="sbBannerSub">—</div>
+              </div>
+            </div>
+            <div class="sb-ratio-wrap">
+              <div class="sb-ratio-bar" id="sbRatioBar"></div>
+              <div class="sb-ratio-legend tabular" id="sbRatioLegend"></div>
+            </div>
+          </div>
+
+          <div class="sb-split">
+            <!-- Domain Table -->
+            <div class="panel sb-domains-panel">
+              <div class="sb-filter-row">
+                <div class="filter-pills" id="sbCatPills">
+                  <button class="pill-btn is-active" data-cat="all" data-i18n="sbCatAll">All Domains</button>
+                  <button class="pill-btn" data-cat="anthropic" data-i18n="sbCatAnthropic">Anthropic Official</button>
+                  <button class="pill-btn" data-cat="browser_cdn" data-i18n="sbCatBrowserCdn">Browser CDN / Google</button>
+                  <button class="pill-btn" data-cat="dev_pkg" data-i18n="sbCatDevPkg">Dev Packages / GitHub</button>
+                  <button class="pill-btn" data-cat="ip_probe" data-i18n="sbCatIpProbe">IP Probe</button>
+                  <button class="pill-btn" data-cat="other" data-i18n="sbCatOther">Other</button>
+                </div>
+                <div class="search-box sb-search">
+                  <svg class="search-icon" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="text" id="sbSearchInput" placeholder="Filter domains..." data-i18n-placeholder="sbSearchPlaceholder" autocomplete="off" spellcheck="false" />
+                </div>
+              </div>
+              <div class="sb-table-wrap">
+                <table class="sb-table">
+                  <thead>
+                    <tr>
+                      <th data-i18n="thDomain">Target Domain</th>
+                      <th data-i18n="thCategory">Category</th>
+                      <th data-i18n="thOutbound">Outbound</th>
+                      <th class="num-col" data-i18n="thConnections">Connections</th>
+                      <th data-i18n="thLastSeen">Last Seen</th>
+                    </tr>
+                  </thead>
+                  <tbody id="sbDomainTbody"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Alerts & Interface Log -->
+            <div class="panel sb-alerts-panel">
+              <div class="panel-head">
+                <div>
+                  <h2 class="panel-title" data-i18n="sbAlertsTitle">Alerts &amp; Disconnects</h2>
+                  <p class="panel-desc" data-i18n="sbAlertsDesc">Non-compliant egress alerts, missing WSL interfaces, and stream disconnects</p>
+                </div>
+                <span class="badge badge-neutral tabular" id="sbAlertCount">0</span>
+              </div>
+              <div class="sb-alerts-list" id="sbAlertsList"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: ROOT TOKEN USAGE -->
       <section class="view" id="view-rootTokens" data-view="rootTokens">
         <div class="rt-scroll">
           <!-- Command Header Bar -->
           <div class="rt-topbar">
             <div class="rt-topbar-left">
-              <h1 class="rt-title">多 Agent Token 用量</h1>
+              <h1 class="rt-title" data-i18n="rtTitle">Root Token Usage</h1>
               <span class="rt-meta-sep" aria-hidden="true"></span>
-              <span class="rt-updated tabular" id="rootUpdated">尚未加载</span>
+              <span class="rt-updated tabular" id="rootUpdated" data-i18n="rtNotLoaded">Not loaded</span>
               <div class="rt-info-wrap">
                 <button type="button" class="rt-info-btn" id="rtInfoBtn" aria-expanded="false" aria-controls="rtInfoPopover">
                   <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><line x1="12" y1="10" x2="12" y2="16"/><circle cx="12" cy="7.5" r="0.6" fill="currentColor"/></svg>
-                  <span>口径说明</span>
+                  <span data-i18n="rtMethodology">Methodology</span>
                 </button>
-                <div class="rt-popover" id="rtInfoPopover" role="dialog" aria-label="Token 与缓存统计口径说明">
-                  <div class="rt-popover-title">各 Agent 原生口径与缓存规则</div>
+                <div class="rt-popover" id="rtInfoPopover" role="dialog" aria-label="Token and cache accounting methodology" data-i18n-aria="rtPopoverAria">
+                  <div class="rt-popover-title" data-i18n="rtPopoverTitle">Per-Agent Native Accounting &amp; Cache Rules</div>
                   <ul class="rt-popover-list">
-                    <li><span class="rt-pop-logo" data-logo="codex"></span><span><strong>Codex</strong>：增量 <code class="mono">last_token_usage</code>，缓存读为输入子集，命中率 = <code class="mono">cache / input</code>。</span></li>
-                    <li><span class="rt-pop-logo" data-logo="agy"></span><span><strong>agy</strong>：<code class="mono">input + cache_read + output</code>，命中率 = <code class="mono">cache / (in + cache)</code>。</span></li>
-                    <li><span class="rt-pop-logo" data-logo="pi"></span><span><strong>Pi</strong>：原生 <code class="mono">totalTokens</code>，命中率 = <code class="mono">cache / (in + cacheR + cacheW)</code>。</span></li>
-                    <li><span class="rt-pop-logo" data-logo="qoder"></span><span><strong>Qoder</strong>：<code class="mono">input + output</code>，缓存包含于输入内，命中率 = <code class="mono">cache / input</code>。</span></li>
-                    <li><span class="rt-pop-logo" data-logo="kimi"></span><span><strong>Kimi Code</strong>：<code class="mono">inputOther + cacheRead + cacheWrite + output</code>，仅取 <code class="mono">usage.record</code>，命中率 = <code class="mono">cache / (in + cacheR + cacheW)</code>。</span></li>
+                    <li><span class="rt-pop-logo" data-logo="codex"></span><span data-i18n-html="rtPopCodex"><strong>Codex</strong>: incremental <code class="mono">last_token_usage</code>; cache reads are a subset of input, hit rate = <code class="mono">cache / input</code>.</span></li>
+                    <li><span class="rt-pop-logo" data-logo="agy"></span><span data-i18n-html="rtPopAgy"><strong>agy</strong>: <code class="mono">input + cache_read + output</code>; hit rate = <code class="mono">cache / (in + cache)</code>.</span></li>
+                    <li><span class="rt-pop-logo" data-logo="pi"></span><span data-i18n-html="rtPopPi"><strong>Pi</strong>: native <code class="mono">totalTokens</code>; hit rate = <code class="mono">cache / (in + cacheR + cacheW)</code>.</span></li>
+                    <li><span class="rt-pop-logo" data-logo="qoder"></span><span data-i18n-html="rtPopQoder"><strong>Qoder</strong>: <code class="mono">input + output</code>; cache is included in input, hit rate = <code class="mono">cache / input</code>.</span></li>
+                    <li><span class="rt-pop-logo" data-logo="kimi"></span><span data-i18n-html="rtPopKimi"><strong>Kimi Code</strong>: <code class="mono">inputOther + cacheRead + cacheWrite + output</code>, using only <code class="mono">usage.record</code>; hit rate = <code class="mono">cache / (in + cacheR + cacheW)</code>.</span></li>
                   </ul>
                   <div class="rt-popover-section">
-                    <div class="rt-popover-subtitle">单模型缓存冷却与保活率（严格 Session 内采样，按模型聚合）</div>
-                    <p class="rt-popover-note">仅对比<strong>同一 Session 内</strong>相邻有效调用的时间间隔 Δt（前次缓存读 ≥ 4K）：自动排除<strong>切换模型</strong>、<strong>上下文压缩</strong>（及 Pi 分支跳转），统计 7 档空闲间隔下的实际缓存存活率（本次未归零且 ≥ 前次 50% 记为保活）。</p>
+                    <div class="rt-popover-subtitle" data-i18n="rtPopSurvSub">Per-Model Cache Cooldown &amp; Survival Rate (Same-Session Sampling, Aggregated by Model)</div>
+                    <p class="rt-popover-note" data-i18n-html="rtPopSurvNote">Compares only adjacent valid calls <strong>within the same session</strong> with idle gap Δt (previous cache read ≥ 4K): automatically excludes <strong>model switches</strong> and <strong>context compaction</strong> (including Pi branch jumps), measuring actual cache survival across 7 idle buckets (counted as alive when non-zero and ≥ 50% of previous cache read).</p>
                   </div>
-                  <div class="rt-popover-foot" id="rootSource">仅读取当前用户本地 Agent 会话 JSONL 聚合计数，不保存 prompt、代码、工具参数或凭据。</div>
+                  <div class="rt-popover-foot" id="rootSource" data-i18n="rtPopFootDefault">Reads only aggregate counts from local JSONL logs; stores no prompts, code, tool args, or credentials; completely isolated from Claude environment audit.</div>
                 </div>
               </div>
               <button type="button" class="rt-focus-chip" id="rtFocusChip" hidden></button>
             </div>
 
             <div class="rt-topbar-right">
-              <span class="rt-tz-tag tabular" id="rtTzTag">本地</span>
-              <div class="segmented rt-range-seg" id="rootRangeSwitch" role="tablist" aria-label="Token 统计周期">
+              <span class="rt-tz-tag tabular" id="rtTzTag">Local</span>
+              <div class="segmented rt-range-seg" id="rootRangeSwitch" role="tablist" aria-label="Token reporting period" data-i18n-aria="rtRangeAria">
                 <span class="segmented-thumb"></span>
-                <button type="button" class="seg-btn is-active" data-range="today" role="tab" aria-selected="true">今天</button>
-                <button type="button" class="seg-btn" data-range="7d" role="tab" aria-selected="false">近 7 天</button>
-                <button type="button" class="seg-btn" data-range="30d" role="tab" aria-selected="false">近 30 天</button>
-                <button type="button" class="seg-btn" data-range="all" role="tab" aria-selected="false">全部</button>
+                <button type="button" class="seg-btn is-active" data-range="today" role="tab" aria-selected="true" data-i18n="rtRangeToday">Today</button>
+                <button type="button" class="seg-btn" data-range="7d" role="tab" aria-selected="false" data-i18n="rtRange7d">7 Days</button>
+                <button type="button" class="seg-btn" data-range="30d" role="tab" aria-selected="false" data-i18n="rtRange30d">30 Days</button>
+                <button type="button" class="seg-btn" data-range="all" role="tab" aria-selected="false" data-i18n="rtRangeAll">All</button>
               </div>
             </div>
           </div>
@@ -335,8 +414,8 @@
             <div class="rt-hero-main">
               <div class="rt-hero-primary">
                 <div class="rt-hero-head">
-                  <span class="rt-hero-label" id="rtHeroLabel">全部本地 Agent 总量</span>
-                  <span class="rt-hero-period tabular" id="rtHeroPeriod">今天 · 本地</span>
+                  <span class="rt-hero-label" id="rtHeroLabel" data-i18n="rtHeroAllLabel">All Root Agents Total</span>
+                  <span class="rt-hero-period tabular" id="rtHeroPeriod">Today · Local</span>
                 </div>
                 <div class="rt-hero-figure-row">
                   <div class="rt-hero-val tabular" id="rtHeroVal">-</div>
@@ -351,7 +430,7 @@
               <div class="rt-share-rail" id="rtShareRail"></div>
               <div class="rt-share-legend">
                 <div class="rt-share-items" id="rtShareLegend"></div>
-                <span class="rt-share-hint">点击任意 Agent 卡片或图例可聚焦并查看模型明细</span>
+                <span class="rt-share-hint" data-i18n="rtShareHint">Click any agent card or legend item to focus and inspect model breakdown</span>
               </div>
             </div>
           </div>
@@ -364,39 +443,39 @@
             <div class="rt-panel rt-trend-panel">
               <div class="rt-panel-head">
                 <div class="rt-panel-title-wrap">
-                  <h2 class="rt-panel-title" id="rtTrendTitle">今日分时趋势</h2>
-                  <p class="rt-panel-sub tabular" id="rtTrendSub">加载中…</p>
+                  <h2 class="rt-panel-title" id="rtTrendTitle">Hourly Trend Today</h2>
+                  <p class="rt-panel-sub tabular" id="rtTrendSub" data-i18n="loadingText">Loading...</p>
                 </div>
-                <div class="segmented rt-mini-seg" id="rtChartMode" role="tablist" aria-label="图表样式">
+                <div class="segmented rt-mini-seg" id="rtChartMode" role="tablist" aria-label="Chart style" data-i18n-aria="rtChartStyleAria">
                   <span class="segmented-thumb"></span>
-                  <button type="button" class="seg-btn is-active" data-chart="bar" role="tab" aria-selected="true">堆叠柱</button>
-                  <button type="button" class="seg-btn" data-chart="line" role="tab" aria-selected="false">趋势线</button>
+                  <button type="button" class="seg-btn is-active" data-chart="bar" role="tab" aria-selected="true" data-i18n="rtChartBar">Stacked Bar</button>
+                  <button type="button" class="seg-btn" data-chart="line" role="tab" aria-selected="false" data-i18n="rtChartLine">Trend Line</button>
                 </div>
               </div>
 
               <div class="rt-chart-stage" id="rtTrendWrap">
                 <div class="rt-crosshair" id="rtCrosshair"></div>
                 <div class="rt-tooltip tabular" id="rtTooltip"></div>
-                <svg class="rt-chart-svg" id="rootUsageChart" role="img" aria-label="Root Token 趋势图"></svg>
+                <svg class="rt-chart-svg" id="rootUsageChart" role="img" aria-label="Root Token trend chart" data-i18n-aria="rtChartSvgAria"></svg>
               </div>
 
               <div class="rt-chart-foot">
                 <div class="rt-chart-legend" id="rtChartLegend"></div>
-                <span id="rtChartHint">按 Agent 堆叠 · 悬停查看分项</span>
+                <span id="rtChartHint" data-i18n="rtChartHintBar">Stacked by agent · Hover for breakdown</span>
               </div>
             </div>
 
             <div class="rt-panel rt-cache-panel">
               <div class="rt-panel-head rt-cache-head">
                 <div class="rt-panel-title-wrap">
-                  <h2 class="rt-panel-title" id="rtCacheTitle">模型缓存冷却</h2>
-                  <p class="rt-panel-sub tabular" id="rtCacheSub">按同会话相邻调用统计 · 点击任意模型查看详图</p>
+                  <h2 class="rt-panel-title" id="rtCacheTitle" data-i18n="rtCacheTitleDefault">Model Cache Cooldown</h2>
+                  <p class="rt-panel-sub tabular" id="rtCacheSub" data-i18n="rtCacheSubDefault">Same-session adjacent calls · Click any model for details</p>
                 </div>
                 <div class="rt-cache-controls">
-                  <div class="segmented rt-mini-seg" id="rtSurvivalScope" role="tablist" aria-label="保活统计样本范围">
+                  <div class="segmented rt-mini-seg" id="rtSurvivalScope" role="tablist" aria-label="Survival sample scope" data-i18n-aria="rtSurvivalScopeAria">
                     <span class="segmented-thumb"></span>
-                    <button type="button" class="seg-btn is-active" data-sscope="all" role="tab" aria-selected="true">全量历史</button>
-                    <button type="button" class="seg-btn" data-sscope="period" role="tab" aria-selected="false">仅本周期</button>
+                    <button type="button" class="seg-btn is-active" data-sscope="all" role="tab" aria-selected="true" data-i18n="rtScopeAll">All History</button>
+                    <button type="button" class="seg-btn" data-sscope="period" role="tab" aria-selected="false" data-i18n="rtScopePeriod">This Period</button>
                   </div>
                 </div>
               </div>
@@ -409,14 +488,14 @@
           <div class="rt-panel rt-agent-models-panel" id="rtAgentModelPanel" hidden>
             <div class="rt-panel-head">
               <div class="rt-panel-title-wrap">
-                <h2 class="rt-panel-title rt-agent-models-title" id="rtAgentModelTitle">模型使用情况</h2>
+                <h2 class="rt-panel-title rt-agent-models-title" id="rtAgentModelTitle" data-i18n="rtAgentModelsDefault">Model Usage</h2>
                 <p class="rt-panel-sub tabular" id="rtAgentModelSub">-</p>
               </div>
-              <div class="segmented rt-mini-seg" id="rtAgentModelSort" role="tablist" aria-label="模型排序维度">
+              <div class="segmented rt-mini-seg" id="rtAgentModelSort" role="tablist" aria-label="Sort models by" data-i18n-aria="rtSortAria">
                 <span class="segmented-thumb"></span>
-                <button type="button" class="seg-btn is-active" data-msort="total" role="tab" aria-selected="true">总量</button>
-                <button type="button" class="seg-btn" data-msort="calls" role="tab" aria-selected="false">调用</button>
-                <button type="button" class="seg-btn" data-msort="misses" role="tab" aria-selected="false">冷却失效</button>
+                <button type="button" class="seg-btn is-active" data-msort="total" role="tab" aria-selected="true" data-i18n="rtSortTotal">Total</button>
+                <button type="button" class="seg-btn" data-msort="calls" role="tab" aria-selected="false" data-i18n="rtSortCalls">Calls</button>
+                <button type="button" class="seg-btn" data-msort="misses" role="tab" aria-selected="false" data-i18n="rtSortMisses">Cooldown Misses</button>
               </div>
             </div>
             <div class="rt-am-list" id="rtAgentModelBody"></div>

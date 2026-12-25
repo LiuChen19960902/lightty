@@ -5,14 +5,14 @@ fn main() {
         let path = std::path::Path::new(&path);
         assert!(
             path.is_absolute() && path.is_file(),
-            "WSL_HELPER_BIN 必须是助手文件的绝对路径"
+            "WSL_HELPER_BIN must be an absolute path to the helper binary"
         );
         println!("cargo:rerun-if-changed={}", path.display());
         println!("cargo:rustc-cfg=has_wsl_helper");
     } else if std::env::var("PROFILE").as_deref() == Ok("release") {
-        panic!("请先编译静态助手并设置 WSL_HELPER_BIN");
+        panic!("build the static helper first and set WSL_HELPER_BIN");
     }
-    // 在 Linux 构建目录生成应用权限，避免自动生成文件写回源码目录。
+    // Generate app permissions inside the Linux build directory so auto-generated files never pollute the source tree.
     let permission =
         std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("gateway.toml");
     std::fs::write(
@@ -27,7 +27,7 @@ commands.allow = [
     "open_terminal", "show_in_explorer", "open_external_url",
     "create_preview_session", "revoke_preview_session",
     "create_usage_session", "revoke_usage_session",
-    "write_clipboard_text", "paste_terminal_clipboard", "prepare_terminal_drop", "notify_terminal"
+    "write_clipboard_text", "paste_terminal_clipboard", "prepare_terminal_drop", "notify_terminal", "run_canvas_node"
 ]
 "#,
     )
@@ -35,5 +35,5 @@ commands.allow = [
     let manifest = tauri_build::AppManifest::new()
         .permissions_path_pattern(permission.into_os_string().into_string().unwrap().leak());
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
-        .expect("无法生成 Tauri 权限清单")
+        .expect("failed to generate Tauri permission manifest")
 }

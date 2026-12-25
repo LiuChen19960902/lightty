@@ -98,6 +98,11 @@ export interface ServicePreviewData {
   url: string;
   nonce: number;
 }
+export interface CanvasTabData {
+  canvasPath: string;
+  followRoot: boolean;
+  nonce: number;
+}
 export interface Tab {
   target: string;
   id: TabId;
@@ -115,6 +120,7 @@ export interface Tab {
   preview?: PreviewKind;
   diff?: DiffData;
   service?: ServicePreviewData;
+  canvas?: CanvasTabData;
 }
 
 export type FsChanged = { distro: string; event: "fs_changed"; dirs: string[]; paths: string[] };
@@ -159,6 +165,8 @@ export interface ProjectSpace {
   expandedDirs: Set<string>;
   rows: VisibleTreeRow[];
   selected?: DirEntryItem;
+  scrollTargetPath?: string;
+  scrollTargetSeq?: number;
   treeOffset: number;
   showHidden: boolean;
   followFocus: boolean;

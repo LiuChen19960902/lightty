@@ -1,18 +1,20 @@
 import {
   DEFAULT_ALT_TZ,
+  DOMAIN_CATEGORY_META,
   LOCAL_TZ_ID,
   TAG_META,
-  TIMEZONE_PRESETS,
   computeTimelineStats,
   escapeHTML,
   formatDateTime,
   formatDayKey,
   formatNumber,
+  formatPayback,
   formatShortDate,
   formatTokens,
   formatUsd,
   getHourInTZ,
   getTimezoneInfo,
+  getTimezonePresets,
   isValidTimeZone,
   modelColor,
   normalizeTimeZone,
@@ -27,6 +29,7 @@ import {
   tweenNumber,
   updateSegmentedThumb,
 } from './shared/motion.js';
+import { applyDomI18n, getLang, setLang, u } from './shared/i18n.js';
 import { RootTokenView } from './root-tokens.js';
 
 const ROW_HEIGHT = 68;
@@ -60,6 +63,10 @@ const state = {
   selectedToolID: '',
   detailWrap: true,
   detailCache: new Map(),
+
+  // sing-box filters
+  sbCategory: 'all',
+  sbQuery: '',
 };
 
 const els = {
@@ -68,6 +75,7 @@ const els = {
   topSub: document.getElementById('topSub'),
   navSwitch: document.getElementById('navSwitch'),
   navToolsCount: document.getElementById('navToolsCount'),
+  navSbCount: document.getElementById('navSbCount'),
   tzControlWrap: document.getElementById('tzControlWrap'),
   tzSwitch: document.getElementById('tzSwitch'),
   tzLocalBtn: document.getElementById('tzLocalBtn'),
@@ -90,9 +98,10 @@ const els = {
   ovSessionsSub: document.getElementById('ovSessionsSub'),
   ovTokens: document.getElementById('ovTokens'),
   ovTokensSub: document.getElementById('ovTokensSub'),
-  ovCostCard: document.getElementById('ovCostCard'),
-  ovCost: document.getElementById('ovCost'),
-  ovCostSub: document.getElementById('ovCostSub'),
+  ovPaybackCard: document.getElementById('ovPaybackCard'),
+  ovPaybackLabel: document.getElementById('ovPaybackLabel'),
+  ovPayback: document.getElementById('ovPayback'),
+  ovPaybackSub: document.getElementById('ovPaybackSub'),
   ovSafetyCard: document.getElementById('ovSafetyCard'),
   ovSafetyVal: document.getElementById('ovSafetyVal'),
   ovSafetySub: document.getElementById('ovSafetySub'),
@@ -140,20 +149,51 @@ const els = {
   dRiskTags: document.getElementById('dRiskTags'),
   dRiskReasons: document.getElementById('dRiskReasons'),
   dChromiumCheck: document.getElementById('dChromiumCheck'),
+  dSingBoxCount: document.getElementById('dSingBoxCount'),
+  dSingBoxList: document.getElementById('dSingBoxList'),
   dErrBox: document.getElementById('dErrBox'),
   dErrText: document.getElementById('dErrText'),
   dParams: document.getElementById('dParams'),
   wrapBtn: document.getElementById('wrapBtn'),
   copyParamsBtn: document.getElementById('copyParamsBtn'),
   copyBtnText: document.getElementById('copyBtnText'),
+
+  // sing-box
+  sbGate: document.getElementById('sbGate'),
+  sbLive: document.getElementById('sbLive'),
+  sbBanner: document.getElementById('sbBanner'),
+  sbBannerDot: document.getElementById('sbBannerDot'),
+  sbBannerTitle: document.getElementById('sbBannerTitle'),
+  sbBannerSub: document.getElementById('sbBannerSub'),
+  sbRatioBar: document.getElementById('sbRatioBar'),
+  sbRatioLegend: document.getElementById('sbRatioLegend'),
+  sbCatPills: document.getElementById('sbCatPills'),
+  sbSearchInput: document.getElementById('sbSearchInput'),
+  sbDomainTbody: document.getElementById('sbDomainTbody'),
+  sbAlertCount: document.getElementById('sbAlertCount'),
+  sbAlertsList: document.getElementById('sbAlertsList'),
 };
 
 const spinner = createSmoothSpinner(els.refreshIcon);
 
 // ---------- Navigation & Timezone ----------
 
+function setLanguage(lang, { immediate = false } = {}) {
+  const next = setLang(lang);
+  applyDomI18n();
+  renderTimezoneControls(immediate);
+  RootTokenView.setLang(next);
+  if (state.data) {
+    renderAll(state.data, { preserveScroll: true });
+  }
+  requestAnimationFrame(() => {
+    updateSegmentedThumb(els.navSwitch, immediate);
+    updateSegmentedThumb(els.tzSwitch, immediate);
+  });
+}
+
 function setTab(tab, immediate = false) {
-  if (!['overview', 'tools', 'rootTokens'].includes(tab)) tab = 'overview';
+  if (!['overview', 'tools', 'singbox', 'rootTokens'].includes(tab)) tab = 'overview';
   state.tab = tab;
   els.navSwitch.querySelectorAll('.seg-btn').forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -174,12 +214,14 @@ function setTab(tab, immediate = false) {
 }
 
 function renderTimezoneControls(immediate = false) {
+  if (!els.tzLocalBtn || !els.tzAltBtn) return;
+  const dict = u();
   const localInfo = getTimezoneInfo(LOCAL_TZ_ID);
   const altInfo = getTimezoneInfo(state.altTz);
   els.tzLocalBtn.textContent = localInfo.short;
   els.tzLocalBtn.title = localInfo.label;
   els.tzAltBtn.textContent = altInfo.short;
-  els.tzAltBtn.title = `${altInfo.label}（点击右侧地球图标自定义）`;
+  els.tzAltBtn.title = dict.tzAltHint(altInfo.label);
 
   const isLocalActive = state.tz === LOCAL_TZ_ID;
   els.tzLocalBtn.classList.toggle('is-active', isLocalActive);
@@ -188,22 +230,30 @@ function renderTimezoneControls(immediate = false) {
   els.tzAltBtn.setAttribute('aria-selected', String(!isLocalActive));
   updateSegmentedThumb(els.tzSwitch, immediate);
 
-  els.tzPopoverCurrent.textContent = altInfo.iana;
-  els.tzPresetGrid.innerHTML = TIMEZONE_PRESETS.map((p) => {
-    const active = p.iana === state.altTz ? ' is-active' : '';
-    return `<button type="button" class="tz-preset-btn${active}" data-iana="${escapeHTML(p.iana)}" title="${escapeHTML(p.name)} (${escapeHTML(p.iana)})">${escapeHTML(p.short)}</button>`;
-  }).join('');
+  if (els.tzPopoverCurrent) els.tzPopoverCurrent.textContent = altInfo.iana;
+  if (els.tzPresetGrid) {
+    els.tzPresetGrid.innerHTML = getTimezonePresets()
+      .map((p) => {
+        const active = p.iana === state.altTz ? ' is-active' : '';
+        return `<button type="button" class="tz-preset-btn${active}" data-iana="${escapeHTML(p.iana)}" title="${escapeHTML(p.name)} (${escapeHTML(p.iana)})">${escapeHTML(p.short)}</button>`;
+      })
+      .join('');
+  }
 }
 
 function setTzPopoverOpen(open) {
   state.tzPopoverOpen = !!open;
-  els.tzPopover.hidden = !state.tzPopoverOpen;
-  els.tzConfigBtn.classList.toggle('is-open', state.tzPopoverOpen);
-  els.tzConfigBtn.setAttribute('aria-expanded', String(state.tzPopoverOpen));
+  if (els.tzPopover) els.tzPopover.hidden = !state.tzPopoverOpen;
+  if (els.tzConfigBtn) {
+    els.tzConfigBtn.classList.toggle('is-open', state.tzPopoverOpen);
+    els.tzConfigBtn.setAttribute('aria-expanded', String(state.tzPopoverOpen));
+  }
   if (state.tzPopoverOpen) {
-    els.tzCustomInput.value = state.altTz;
-    els.tzCustomErr.hidden = true;
-    els.tzCustomErr.textContent = '';
+    if (els.tzCustomInput) els.tzCustomInput.value = state.altTz;
+    if (els.tzCustomErr) {
+      els.tzCustomErr.hidden = true;
+      els.tzCustomErr.textContent = '';
+    }
   }
 }
 
@@ -218,12 +268,13 @@ function setTimezone(tz, { altTz, sync = true, immediate = false } = {}) {
   }
   state.tz = next;
   renderTimezoneControls(immediate);
-  if (sync) api.setTimezone(state.tz, state.altTz).catch(() => {});
-  RootTokenView.setTimezone(state.tz);
+  if (sync) api.setTimezone(next, state.altTz).catch(() => {});
+  RootTokenView.setTimezone(next);
 
   if (state.data) {
     renderTimelineViews();
     applyToolFilters({ preserveScroll: true });
+    renderSingBoxView();
     if (state.selectedToolID) refreshSelectedDetailTimes();
   }
 }
@@ -341,6 +392,7 @@ function initTrendInteractions() {
 function renderTrendTooltip(hour, lineX, wrapWidth) {
   const st = state.tzStats;
   if (!st) return;
+  const dict = u();
   const hStr = `${String(hour).padStart(2, '0')}:00`;
   const isAnomHour = st.anomalies.some((a) => a.hour === hour);
 
@@ -355,19 +407,19 @@ function renderTrendTooltip(hour, lineX, wrapWidth) {
           const anom = s.anomalies.some((a) => a.hour === hour);
           return `<div class="tt-row${anom ? ' is-anom' : ''}">
             <span>${formatShortDate(s.day)}${anom ? ' ⚠' : ''}</span>
-            <span>${formatNumber(s.hours[hour])} 次</span>
+            <span>${dict.callsCount(formatNumber(s.hours[hour]))}</span>
           </div>`;
         })
-        .join('') + (active.length > 6 ? `<div class="tt-foot">另有 ${active.length - 6} 天有活动</div>` : '')
-    : `<div class="tt-row" style="opacity:0.65">该小时无模型调用</div>`;
+        .join('') + (active.length > 6 ? `<div class="tt-foot">${dict.moreActiveDays(active.length - 6)}</div>` : '')
+    : `<div class="tt-row" style="opacity:0.65">${dict.noModelCallsHour}</div>`;
 
   els.trendTooltip.innerHTML = `
     <div class="tt-head">
       <span>${hStr} ${escapeHTML(getTimezoneInfo(state.tz).short)}</span>
-      ${isAnomHour ? '<span class="tt-tag-anom">常规外</span>' : ''}
+      ${isAnomHour ? `<span class="tt-tag-anom">${dict.offHoursTag}</span>` : ''}
     </div>
     <div class="tt-list">${rowsHTML}</div>
-    ${active.length ? '<div class="tt-foot">点击直接核查该时段工具</div>' : ''}
+    ${active.length ? `<div class="tt-foot">${dict.clickInspectHour}</div>` : ''}
   `;
 
   const tipW = els.trendTooltip.offsetWidth || 168;
@@ -419,6 +471,7 @@ function updateTrendHighlightClasses() {
 }
 
 function renderDailyTrendChart(stats) {
+  const dict = u();
   const maxV = Math.max(10, Math.ceil(stats.maxSingleDayHour / 10) * 10);
   const latestDay = stats.maxDay || '';
 
@@ -428,17 +481,18 @@ function renderDailyTrendChart(stats) {
     els.chartAnomalyBadge.classList.add('badge-medium');
     const preview = stats.anomalies
       .slice(0, 2)
-      .map((a) => `${formatShortDate(a.day)} ${String(a.hour).padStart(2, '0')}点`)
+      .map((a) => `${formatShortDate(a.day)} ${String(a.hour).padStart(2, '0')}:00`)
       .join(' · ');
-    els.chartAnomalyBadge.textContent = `发现 ${stats.anomalies.length} 处常规外（${preview}${stats.anomalies.length > 2 ? '…' : ''}）`;
-    els.chartAnomalyBadge.title = '点击“仅看异常时段”或橙色圆点立即排查';
+    els.chartAnomalyBadge.textContent = dict.offHoursBadge(stats.anomalies.length, preview, stats.anomalies.length > 2);
+    els.chartAnomalyBadge.title = dict.offHoursBadgeTitle;
   } else {
     els.chartAnomalyBadge.classList.add('badge-safe');
-    els.chartAnomalyBadge.textContent = `作息稳定 · 高峰 ${stats.peakWindowText}`;
+    els.chartAnomalyBadge.textContent = dict.routineScheduleBadge(stats.peakWindowText);
+    els.chartAnomalyBadge.title = '';
   }
 
-  els.trendAnomalyBtn.textContent = `仅看异常时段 (${stats.anomalies.length})`;
-  els.trendLatestBtn.textContent = latestDay ? `最近一天 ${formatShortDate(latestDay)}` : '最近一天';
+  els.trendAnomalyBtn.textContent = dict.trendAnomaliesCount(stats.anomalies.length);
+  els.trendLatestBtn.textContent = latestDay ? dict.trendLatestDayWithDate(formatShortDate(latestDay)) : dict.trendLatestDay;
 
   const parts = [];
 
@@ -479,7 +533,7 @@ function renderDailyTrendChart(stats) {
     const cx = hourToX(a.hour).toFixed(1);
     const cy = valToY(a.count, maxV).toFixed(1);
     parts.push(`<circle class="trend-anom-halo" cx="${cx}" cy="${cy}" r="8" />`);
-    parts.push(`<circle class="trend-anom-dot" data-day="${a.day}" data-hour="${a.hour}" cx="${cx}" cy="${cy}" r="4.2"><title>${a.day} ${String(a.hour).padStart(2, '0')}:00 · ${a.count} 次（点击排查）</title></circle>`);
+    parts.push(`<circle class="trend-anom-dot" data-day="${a.day}" data-hour="${a.hour}" cx="${cx}" cy="${cy}" r="4.2"><title>${escapeHTML(dict.anomDotTitle(a.day, String(a.hour).padStart(2, '0'), a.count))}</title></circle>`);
   }
 
   els.trendSvg.innerHTML = parts.join('');
@@ -487,8 +541,10 @@ function renderDailyTrendChart(stats) {
 }
 
 function renderGitHubHeatmap(stats) {
-  const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-  els.heatmapStreakBadge.textContent = `最长连续 ${stats.longestStreak} 天 · 活跃 ${stats.activeDays} 天`;
+  const dict = u();
+  const WEEKDAYS_SHORT = dict.weekdaysShort;
+  const MONTHS_SHORT = dict.monthsShort;
+  els.heatmapStreakBadge.textContent = dict.streakBadge(stats.longestStreak, stats.activeDays);
 
   // Anchor end date to latest active day (or today in selected TZ)
   const todayKey = formatDayKey(Math.floor(Date.now() / 1000), state.tz);
@@ -529,7 +585,7 @@ function renderGitHubHeatmap(stats) {
       lastMonth = m;
       if (w - lastLabelCol >= 2) {
         lastLabelCol = w;
-        monthLabels.push(`<span class="hm-month-lbl" style="left:${w * 17}px">${m + 1}月</span>`);
+        monthLabels.push(`<span class="hm-month-lbl" style="left:${w * 17}px">${MONTHS_SHORT[m]}</span>`);
       }
     }
   }
@@ -540,18 +596,18 @@ function renderGitHubHeatmap(stats) {
   const anomByDay = new Map();
   for (const a of stats.anomalies) {
     const arr = anomByDay.get(a.day) || [];
-    arr.push(`${String(a.hour).padStart(2, '0')}点`);
+    arr.push(`${String(a.hour).padStart(2, '0')}h`);
     anomByDay.set(a.day, arr);
   }
 
   for (let i = 0; i < weeks * 7; i++) {
-    const d = new Date(gridStart.getTime() + i * 86400000);
-    const key = d.toISOString().slice(0, 10);
+    const cellDate = new Date(gridStart.getTime() + i * 86400000);
+    const key = cellDate.toISOString().slice(0, 10);
     const isFuture = key > endKey;
     const cnt = stats.daysMap.get(key) || 0;
     const lv = levelFor(cnt);
     const hasAnom = stats.anomalyDaySet.has(key);
-    const wk = WEEKDAYS_ZH[d.getUTCDay()];
+    const wk = WEEKDAYS_SHORT[cellDate.getUTCDay()];
     const cls = [
       'hm-cell',
       `lv-${lv}`,
@@ -561,11 +617,11 @@ function renderGitHubHeatmap(stats) {
     ]
       .filter(Boolean)
       .join(' ');
-    const anomInfo = anomByDay.has(key) ? ` · 常规外 ${anomByDay.get(key).join('/')}` : '';
+    const anomInfo = anomByDay.has(key) ? dict.hmOffHoursInfo(anomByDay.get(key).join('/')) : '';
     const dayOut = stats.dayOutTokMap?.get(key) || 0;
-    const tokInfo = dayOut > 0 ? ` · 输出 ${formatTokens(dayOut)}` : '';
+    const tokInfo = dayOut > 0 ? dict.hmOutputInfo(formatTokens(dayOut)) : '';
     cells.push(
-      `<button class="${cls}" data-day="${key}" data-cnt="${cnt}" data-wk="${wk}" data-anom="${escapeHTML(anomInfo)}" data-tok="${escapeHTML(tokInfo)}" aria-label="${key} ${cnt} 次"></button>`
+      `<button class="${cls}" data-day="${key}" data-cnt="${cnt}" data-wk="${wk}" data-anom="${escapeHTML(anomInfo)}" data-tok="${escapeHTML(tokInfo)}" aria-label="${escapeHTML(dict.hmCellAria(key, cnt))}"></button>`
     );
   }
   els.heatmapGrid.innerHTML = cells.join('');
@@ -579,9 +635,10 @@ function renderGitHubHeatmap(stats) {
     const wk = cell.dataset.wk;
     const anomInfo = cell.dataset.anom || '';
     const tokInfo = cell.dataset.tok || '';
+    const cur = u();
 
     els.heatmapTooltip.textContent =
-      cnt > 0 ? `${day} (${wk}) · ${formatNumber(cnt)} 次响应${tokInfo}${anomInfo}` : `${day} (${wk}) · 无活动`;
+      cnt > 0 ? cur.hmTipActive(day, wk, formatNumber(cnt), tokInfo, anomInfo) : cur.hmTipIdle(day, wk);
 
     const wRect = els.heatmapWrap.getBoundingClientRect();
     const cRect = cell.getBoundingClientRect();
@@ -613,16 +670,17 @@ function renderGitHubHeatmap(stats) {
 // ---------- Render Overview ----------
 
 function renderTimelineViews() {
+  const dict = u();
   const stats = computeTimelineStats(state.data.timeline || [], state.tz);
   state.tzStats = stats;
 
   const tzInfo = getTimezoneInfo(state.tz);
   els.ovTzName.textContent = tzInfo.short;
-  tweenNumber(els.ovDays, stats.activeDays, { suffix: ' 天' });
+  tweenNumber(els.ovDays, stats.activeDays, { suffix: dict.daysSuffix });
   els.ovDaysRange.textContent =
     stats.minDay && stats.maxDay
       ? `${stats.minDay} ~ ${stats.maxDay}`
-      : '暂无活跃记录';
+      : dict.noActivityYet;
 
   els.chartTzLabel.textContent = tzInfo.label;
 
@@ -635,9 +693,9 @@ function renderTimelineViews() {
     .map((s) => {
       const riskBadge =
         s.highRisks > 0
-          ? `<span class="badge badge-high">${s.highRisks} 高危</span>`
+          ? `<span class="badge badge-high">${dict.highRiskShort(s.highRisks)}</span>`
           : s.mediumRisks > 0
-          ? `<span class="badge badge-medium">${s.mediumRisks} 关注</span>`
+          ? `<span class="badge badge-medium">${dict.watchRiskShort(s.mediumRisks)}</span>`
           : '';
       return `<button class="sess-row" data-sid="${escapeHTML(s.id)}">
         <div class="sess-left">
@@ -646,7 +704,7 @@ function renderTimelineViews() {
           ${riskBadge}
         </div>
         <div class="sess-right tabular">
-          <span>${formatNumber(s.modelCalls)} 响应 · 输出 ${formatTokens(s.outputTokens)} · ${formatNumber(s.toolCalls)} 工具</span>
+          <span>${dict.sessionRowStats(formatNumber(s.modelCalls), formatTokens(s.outputTokens), formatNumber(s.toolCalls))}</span>
           <span>${formatDateTime(s.lastTs, state.tz, false)}</span>
         </div>
       </button>`;
@@ -661,62 +719,100 @@ function renderTimelineViews() {
 }
 
 function renderOverviewStatic() {
+  const dict = u();
   const ov = state.data.overview || {};
+  const sbEnabled = Boolean(ov.singBoxEnabled);
+  const sbNonComp = Number(ov.singBoxNonCompliantCount || 0);
 
   // Top bar status
   els.topDot.classList.remove('is-safe', 'is-warn', 'is-danger');
-  if (ov.highRiskCount > 0) {
+  if (sbNonComp > 0 || ov.highRiskCount > 0) {
     els.topDot.classList.add('is-danger');
   } else {
     els.topDot.classList.add('is-safe');
   }
-  els.topSub.textContent = `只读采集 (${state.data.scanDurationMs}ms) · ${state.data.dataSourceInfo || '本地会话日志'}`;
+  els.topSub.textContent = sbEnabled
+    ? dict.topSubScan(
+        state.data.scanDurationMs,
+        formatNumber(ov.singBoxTotalConns),
+        ov.singBoxLastIface,
+      )
+    : dict.topSubScanLocal(state.data.scanDurationMs);
 
   els.navToolsCount.textContent = formatNumber(ov.totalToolCalls);
+  els.navSbCount.textContent = sbEnabled ? formatNumber((state.data.singBoxDomains || []).length) : '';
 
   tweenNumber(els.ovSessions, ov.activeSessions);
-  els.ovSessionsSub.textContent = `总会话 ${ov.totalSessions} · 子代理 ${ov.subagentSessions}`;
+  els.ovSessionsSub.textContent = dict.sessionsSub(ov.totalSessions, ov.subagentSessions);
 
   els.ovTokens.textContent = formatTokens(ov.totalTokens);
-  els.ovTokensSub.textContent = `输出 ${formatTokens(ov.outputTokens)} (思考 ${Math.round(ov.thinkingPct || 0)}%) · 命中 ${(ov.cacheHitPct || 0).toFixed(1)}%`;
+  els.ovTokensSub.textContent = dict.tokensSub(
+    formatTokens(ov.outputTokens),
+    Math.round(ov.thinkingPct || 0),
+    (ov.cacheHitPct || 0).toFixed(1),
+  );
 
-  const costUsd = Number(ov.totalCostUsd || 0);
-  els.ovCostCard.classList.toggle('is-paid', costUsd > 0);
-  els.ovCost.textContent = costUsd > 0 ? formatUsd(costUsd) : '—';
-  els.ovCostSub.textContent =
-    costUsd > 0
-      ? `来自会话 cost-state 累计统计`
-      : '未检测到 cost-state 计费记录';
+  // Cost / Payback KPI card (shows payback ratio when monthlyFixedCostUsd is configured, otherwise estimated API value)
+  const ratio = Number(ov.paybackRatio || 0);
+  if (ratio > 0) {
+    if (els.ovPaybackLabel) els.ovPaybackLabel.textContent = dict.ovPaybackLabel;
+    els.ovPaybackCard.classList.toggle('is-paid', ratio >= 1);
+    els.ovPayback.textContent = formatPayback(ratio);
+    const pctText = Math.round(ratio * 100).toLocaleString('en-US');
+    const effectivePct = (100 / ratio).toFixed(1);
+    const monthsNote = ov.paybackMonths > 1 ? dict.paybackMonths(ov.paybackMonths) : '';
+    els.ovPaybackSub.textContent =
+      ratio >= 1
+        ? dict.paybackPaid(pctText, effectivePct, monthsNote)
+        : dict.paybackProgress(pctText, monthsNote);
+  } else {
+    if (els.ovPaybackLabel) els.ovPaybackLabel.textContent = dict.ovEstimatedCostLabel;
+    const costUsd = Number(ov.totalCostUsd || 0);
+    els.ovPaybackCard.classList.toggle('is-paid', costUsd > 0);
+    els.ovPayback.textContent = costUsd > 0 ? formatUsd(costUsd) : '—';
+    els.ovPaybackSub.textContent = dict.ovEstimatedCostSub;
+  }
 
   // Safety KPI card
   els.ovSafetyCard.classList.remove('is-safe', 'is-danger');
-  if (ov.highRiskCount > 0) {
-    els.ovSafetyCard.classList.add('is-danger');
-    els.ovSafetyVal.textContent = `${ov.highRiskCount} 项高危`;
-    els.ovSafetySub.textContent = `中危关注 ${ov.mediumRiskCount} · 浏览器调用 ${ov.browserCallsCount}`;
+  if (sbEnabled) {
+    if (sbNonComp > 0 || ov.highRiskCount > 0) {
+      els.ovSafetyCard.classList.add('is-danger');
+      els.ovSafetyVal.textContent = dict.safetyHighRiskVal(ov.highRiskCount);
+      els.ovSafetySub.textContent = dict.safetyHighRiskSub(sbNonComp, ov.browserCallsCount);
+    } else {
+      els.ovSafetyCard.classList.add('is-safe');
+      els.ovSafetyVal.textContent = dict.safetyCompliantVal;
+      els.ovSafetySub.textContent = dict.safetyCompliantSub(ov.browserCallsCount);
+    }
   } else {
-    els.ovSafetyCard.classList.add('is-safe');
-    els.ovSafetyVal.textContent = '0 项高危';
-    els.ovSafetySub.textContent = `中危关注 ${ov.mediumRiskCount} · 浏览器调用 ${ov.browserCallsCount}`;
+    if (ov.highRiskCount > 0) {
+      els.ovSafetyCard.classList.add('is-danger');
+      els.ovSafetyVal.textContent = dict.safetyHighRiskVal(ov.highRiskCount);
+    } else {
+      els.ovSafetyCard.classList.add('is-safe');
+      els.ovSafetyVal.textContent = dict.safetyLocalOkVal;
+    }
+    els.ovSafetySub.textContent = dict.safetyLocalSub(ov.browserCallsCount || 0);
   }
 
   // Models breakdown (Calls + Deduplicated Tokens + Cache Hit)
   const models = state.data.models || [];
-  els.modelCountBadge.textContent = `${formatNumber(ov.totalModelCalls)} 次响应 · ${models.length} 模型`;
+  els.modelCountBadge.textContent = dict.modelCountBadge(formatNumber(ov.totalModelCalls), models.length);
   els.modelList.innerHTML = models
     .map((m) => {
       const color = modelColor(m.model);
-      const subText = m.subagentCalls > 0 ? `（主 ${formatNumber(m.mainCalls)} · 子代理 ${formatNumber(m.subagentCalls)}）` : '';
+      const subText = m.subagentCalls > 0 ? dict.modelSubCalls(formatNumber(m.mainCalls), formatNumber(m.subagentCalls)) : '';
       const thinkShare = m.outputTokens > 0 ? Math.round((m.thinkingTokens / m.outputTokens) * 100) : 0;
       return `<div class="model-row" data-model="${escapeHTML(m.model)}">
         <div class="model-row-top">
           <span class="model-row-name"><span class="model-swatch" style="background:${color}"></span>${escapeHTML(m.displayName)}</span>
-          <span class="model-row-nums tabular">${formatNumber(m.totalCalls)} 次 ${subText} · ${m.sharePct.toFixed(1)}%</span>
+          <span class="model-row-nums tabular">${dict.modelRowNums(formatNumber(m.totalCalls), subText, m.sharePct.toFixed(1))}</span>
         </div>
         <div class="model-track"><div class="model-track-fill" style="background:${color};transform:scaleX(${Math.max(0.015, m.sharePct / 100).toFixed(4)})"></div></div>
         <div class="model-row-tokens tabular">
-          <span>输出 ${formatTokens(m.outputTokens)}（思考 ${thinkShare}%）</span>
-          <span>缓存读 ${formatTokens(m.cacheReadTokens)} · 命中 ${(m.cacheHitPct || 0).toFixed(1)}% · 写 ${formatTokens(m.cacheCreateTokens)}</span>
+          <span>${dict.modelRowOut(formatTokens(m.outputTokens), thinkShare)}</span>
+          <span>${dict.modelRowCache(formatTokens(m.cacheReadTokens), (m.cacheHitPct || 0).toFixed(1), formatTokens(m.cacheCreateTokens))}</span>
         </div>
       </div>`;
     })
@@ -736,7 +832,7 @@ function renderOverviewStatic() {
   const prevTool = state.toolName;
   const sortedNames = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
   els.toolNameSelect.innerHTML =
-    `<option value="">全部工具名称 (${sortedNames.length})</option>` +
+    `<option value="">${escapeHTML(dict.allToolNamesCount(sortedNames.length))}</option>` +
     sortedNames
       .map(([name, cnt]) => `<option value="${escapeHTML(name)}">${escapeHTML(name)} (${cnt})</option>`)
       .join('');
@@ -773,18 +869,19 @@ function isNetOrProxyTool(tc) {
 }
 
 function renderContextChips() {
+  const dict = u();
   const chips = [];
   if (state.ctxSession) {
-    chips.push({ key: 'session', label: `会话 ${state.ctxSession.slice(0, 8)}` });
+    chips.push({ key: 'session', label: dict.chipSession(state.ctxSession.slice(0, 8)) });
   }
   if (state.ctxHour !== null) {
-    chips.push({ key: 'hour', label: `${String(state.ctxHour).padStart(2, '0')}:00 ${getTimezoneInfo(state.tz).short}时段` });
+    chips.push({ key: 'hour', label: dict.chipHour(String(state.ctxHour).padStart(2, '0'), getTimezoneInfo(state.tz).short) });
   }
   if (state.ctxDay) {
-    chips.push({ key: 'day', label: `日期 ${state.ctxDay}` });
+    chips.push({ key: 'day', label: dict.chipDay(state.ctxDay) });
   }
   if (state.ctxModel) {
-    chips.push({ key: 'model', label: `模型 ${shortModelName(state.ctxModel)}` });
+    chips.push({ key: 'model', label: dict.chipModel(shortModelName(state.ctxModel)) });
   }
 
   els.contextBar.classList.toggle('has-chips', chips.length > 0);
@@ -793,11 +890,11 @@ function renderContextChips() {
     return;
   }
   els.contextBar.innerHTML =
-    `<span style="color:var(--text-tertiary)">已叠加筛选：</span>` +
+    `<span style="color:var(--text-tertiary)">${escapeHTML(dict.activeFiltersLabel)}</span>` +
     chips
       .map((c) => `<button class="ctx-chip" data-clear="${c.key}">${escapeHTML(c.label)} ×</button>`)
       .join('') +
-    `<button class="mini-btn" data-clear="all" style="margin-left:auto">清除全部</button>`;
+    `<button class="mini-btn" data-clear="all" style="margin-left:auto">${escapeHTML(dict.clearAll)}</button>`;
 
   els.contextBar.querySelectorAll('[data-clear]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -868,7 +965,7 @@ function applyToolFilters({ preserveScroll = false } = {}) {
     btn.classList.toggle('is-active', btn.dataset.risk === state.riskFilter);
   });
 
-  els.matchSummary.textContent = `匹配 ${formatNumber(out.length)} / ${formatNumber(all.length)} 条工具调用${q ? '（已检索完整参数）' : ''}`;
+  els.matchSummary.textContent = u().matchSummary(formatNumber(out.length), formatNumber(all.length), Boolean(q));
   els.vlistSpacer.style.height = `${Math.max(out.length * ROW_HEIGHT, 1)}px`;
   if (!preserveScroll) {
     els.vlistViewport.scrollTop = 0;
@@ -877,6 +974,7 @@ function applyToolFilters({ preserveScroll = false } = {}) {
 }
 
 function renderVirtualList() {
+  const dict = u();
   const list = state.filteredTools;
   const vp = els.vlistViewport;
   if (!list.length) {
@@ -884,10 +982,10 @@ function renderVirtualList() {
     const hasExtra = !!(state.ctxSession || state.ctxDay || state.ctxHour !== null || state.ctxModel || state.toolName || state.searchQuery.trim());
     els.vlistItems.innerHTML = hasExtra
       ? `<div class="empty-state">
-          <div>当前叠加筛选条件下没有匹配记录</div>
-          <button class="pill-btn is-active" id="emptyResetBtn" style="margin-top:12px">清除叠加条件，查看全部范围</button>
+          <div>${escapeHTML(dict.emptyFiltered)}</div>
+          <button class="pill-btn is-active" id="emptyResetBtn" style="margin-top:12px">${escapeHTML(dict.clearFiltersShowAll)}</button>
         </div>`
-      : `<div class="empty-state">当前条件下没有工具调用记录</div>`;
+      : `<div class="empty-state">${escapeHTML(dict.emptyTools)}</div>`;
     document.getElementById('emptyResetBtn')?.addEventListener('click', () => {
       state.ctxSession = '';
       state.ctxDay = '';
@@ -923,8 +1021,8 @@ function renderVirtualList() {
         return `<span class="badge badge-${meta.tone}">${escapeHTML(meta.label)}</span>`;
       })
       .join('');
-    const errBadge = tc.isError ? `<span class="badge badge-high">报错</span>` : '';
-    const subBadge = tc.isSubagent ? `<span class="badge badge-neutral">子代理</span>` : '';
+    const errBadge = tc.isError ? `<span class="badge badge-high">${escapeHTML(dict.badgeError)}</span>` : '';
+    const subBadge = tc.isSubagent ? `<span class="badge badge-neutral">${escapeHTML(dict.badgeSubagent)}</span>` : '';
 
     html += `<div class="tool-row${riskCls}${selected}" data-id="${escapeHTML(tc.id)}" data-idx="${i}">
       <div class="tool-row-top">
@@ -934,7 +1032,7 @@ function renderVirtualList() {
         </div>
         <span class="tool-row-time tabular">${formatDateTime(tc.ts, state.tz, true)}</span>
       </div>
-      <div class="tool-row-summary mono">${escapeHTML(tc.summary || '(无摘要，点击查看完整参数)')}</div>
+      <div class="tool-row-summary mono">${escapeHTML(tc.summary || dict.noSummaryHint)}</div>
     </div>`;
   }
   els.vlistItems.innerHTML = html;
@@ -956,16 +1054,17 @@ async function selectTool(tc, { toggleIfSame = true } = {}) {
   els.workbench.classList.add('has-detail');
   renderVirtualList();
 
+  const dict = u();
   els.dToolName.textContent = tc.toolName;
   els.dToolName.dataset.tool = tc.toolName;
   refreshSelectedDetailTimes(tc);
 
   const metaItems = [
-    `<span class="meta-pill is-clickable mono" data-filter-sess="${escapeHTML(tc.sessionId)}" title="点击只看此会话">会话 ${escapeHTML(tc.sessionId.slice(0, 8))}</span>`,
+    `<span class="meta-pill is-clickable mono" data-filter-sess="${escapeHTML(tc.sessionId)}" title="${escapeHTML(dict.filterSessionTitle)}">${escapeHTML(dict.chipSession(tc.sessionId.slice(0, 8)))}</span>`,
     `<span class="meta-pill">${escapeHTML(tc.project || '—')}</span>`,
     `<span class="meta-pill">${escapeHTML(shortModelName(tc.model))}</span>`,
   ];
-  if (tc.isSubagent) metaItems.push(`<span class="meta-pill">子代理 ${escapeHTML((tc.agentID || tc.agentId || '').slice(0, 12))}</span>`);
+  if (tc.isSubagent) metaItems.push(`<span class="meta-pill">${escapeHTML(dict.subagentMeta((tc.agentID || tc.agentId || '').slice(0, 12)))}</span>`);
   if (tc.cwd) metaItems.push(`<span class="meta-pill mono">${escapeHTML(tc.cwd)}</span>`);
   els.dMeta.innerHTML = metaItems.join('');
 
@@ -974,7 +1073,7 @@ async function selectTool(tc, { toggleIfSame = true } = {}) {
     applyToolFilters();
   });
 
-  // Risk box — hidden completely when no risk tags ("此刻没用的，就不出现")
+  // Risk box — hidden completely when no risk tags
   const hasRisk = (tc.riskTags || []).length > 0;
   els.dRiskBox.hidden = !hasRisk;
   els.dRiskBox.classList.toggle('is-high', tc.riskLevel === 'high');
@@ -989,11 +1088,12 @@ async function selectTool(tc, { toggleIfSame = true } = {}) {
       .map((r) => `<li>${escapeHTML(r)}</li>`)
       .join('');
     if (tc.chromiumPath) {
-      const flagged = (tc.riskTags || []).some((t) => t === 'browser_bypass' || t === 'browser_no_wrapper');
+      const tags = tc.riskTags || [];
+      const ok = !tags.includes('browser_bypass') && !tags.includes('browser_no_wrapper');
       els.dChromiumCheck.hidden = false;
-      els.dChromiumCheck.innerHTML = flagged
-        ? `<span style="color:var(--red)">⚠ 浏览器路径告警：</span><span class="mono">${escapeHTML(tc.chromiumPath)}</span>`
-        : `<span style="color:var(--text-secondary)">浏览器路径：</span><span class="mono">${escapeHTML(tc.chromiumPath)}</span>`;
+      els.dChromiumCheck.innerHTML = ok
+        ? `<span style="color:var(--green)">${escapeHTML(dict.chromiumVerified)}</span><span class="mono">${escapeHTML(tc.chromiumPath)}</span>`
+        : `<span style="color:var(--red)">${escapeHTML(dict.chromiumBypassed)}</span><span class="mono">${escapeHTML(tc.chromiumPath)}</span>`;
     } else {
       els.dChromiumCheck.hidden = true;
     }
@@ -1002,16 +1102,19 @@ async function selectTool(tc, { toggleIfSame = true } = {}) {
   // Error box
   els.dErrBox.hidden = !tc.isError;
   if (tc.isError) {
-    els.dErrText.textContent = tc.errorSnippet || '工具返回错误';
+    els.dErrText.textContent = tc.errorSnippet || dict.toolReturnedError;
   }
 
-  // Fetch full untruncated params from helper memory (<0.5ms)
+  // Auto-correlate sing-box outbound connections in [ts - 10s, ts + 120s]
+  renderSingBoxCorrelation(tc.ts);
+
+  // Fetch full untruncated params from backend cache (<0.5ms)
   els.copyParamsBtn.classList.remove('is-copied');
-  els.copyBtnText.textContent = '复制参数';
+  els.copyBtnText.textContent = dict.copyArgs;
   if (state.detailCache.has(tc.id)) {
     els.dParams.textContent = state.detailCache.get(tc.id);
   } else {
-    els.dParams.textContent = '读取完整参数…';
+    els.dParams.textContent = dict.loadingFullArgs;
     try {
       const full = await api.getToolDetail(tc.id);
       const text = full?.paramsPretty || tc.summary || '{}';
@@ -1021,7 +1124,7 @@ async function selectTool(tc, { toggleIfSame = true } = {}) {
       }
     } catch (err) {
       if (state.selectedToolID === tc.id) {
-        els.dParams.textContent = `加载完整参数失败：${err?.message || err}`;
+        els.dParams.textContent = u().failedLoadFullArgs(err?.message || err);
       }
     }
   }
@@ -1036,11 +1139,178 @@ function refreshSelectedDetailTimes(tcOverride) {
   els.dTime.title = utcStr;
 }
 
+function renderSingBoxCorrelation(ts) {
+  const dict = u();
+  if (!state.data?.overview?.singBoxEnabled) {
+    els.dSingBoxCount.textContent = dict.corrSingboxNotConnected;
+    els.dSingBoxList.innerHTML = `<div class="sb-corr-notice">${escapeHTML(dict.corrSingboxGate)}</div>`;
+    return;
+  }
+  const wins = state.data?.singBoxWindows || [];
+  if (!ts || !wins.length) {
+    els.dSingBoxCount.textContent = '0';
+    els.dSingBoxList.innerHTML = `<div class="sb-corr-empty">${escapeHTML(dict.noCorrSingbox)}</div>`;
+    return;
+  }
+  const agg = new Map();
+  let total = 0;
+  for (let i = 0; i < wins.length; i++) {
+    const w = wins[i];
+    if (w.lastTs >= ts - 10 && w.firstTs <= ts + 120) {
+      const k = `${w.outbound}|${w.host}`;
+      const cur = agg.get(k) || { host: w.host, outbound: w.outbound, category: w.category, count: 0, isNonCompliant: Boolean(w.isNonCompliant) };
+      cur.count += w.count;
+      agg.set(k, cur);
+      total += w.count;
+    }
+  }
+  const items = Array.from(agg.values()).sort((a, b) => Number(b.isNonCompliant) - Number(a.isNonCompliant) || b.count - a.count);
+  els.dSingBoxCount.textContent = dict.corrSingboxCount(items.length, formatNumber(total));
+  if (!items.length) {
+    els.dSingBoxList.innerHTML = `<div class="sb-corr-empty">${escapeHTML(dict.noCorrWindow)}</div>`;
+    return;
+  }
+  els.dSingBoxList.innerHTML = items
+    .slice(0, 12)
+    .map((it) => {
+      const outBadge = it.isNonCompliant
+        ? `<span class="badge badge-high">${escapeHTML(it.outbound)}</span>`
+        : `<span class="badge badge-safe">${escapeHTML(dict.safeOutboundBadge)}</span>`;
+      return `<div class="sb-corr-item" data-host="${escapeHTML(it.host)}" title="${escapeHTML(dict.clickViewDomain)}">
+        <span class="mono">${escapeHTML(it.host)}</span>
+        <span style="display:inline-flex;align-items:center;gap:6px">${outBadge}<span class="tabular" style="color:var(--text-secondary)">${it.count}x</span></span>
+      </div>`;
+    })
+    .join('');
+
+  els.dSingBoxList.querySelectorAll('.sb-corr-item').forEach((row) => {
+    row.addEventListener('click', () => {
+      state.sbQuery = row.dataset.host;
+      els.sbSearchInput.value = state.sbQuery;
+      setTab('singbox');
+      renderSingBoxView();
+    });
+  });
+}
+
 function closeDetail() {
   if (!state.selectedToolID) return;
   state.selectedToolID = '';
   els.workbench.classList.remove('has-detail');
   renderVirtualList();
+}
+
+// ---------- Render sing-box Outbound View (Dual-State: Gate vs Live) ----------
+
+function renderSingBoxGate() {
+  const dict = u();
+  if (!els.sbGate) return;
+  els.sbGate.innerHTML = `
+    <div class="sb-gate-card">
+      <span class="sb-gate-badge">${escapeHTML(dict.sbGateBadge)}</span>
+      <h2 class="sb-gate-title">${escapeHTML(dict.sbGateTitle)}</h2>
+      <p class="sb-gate-desc">${escapeHTML(dict.sbGateDesc)}</p>
+      <div class="sb-gate-contact">
+        <span class="sb-gate-contact-label">${escapeHTML(dict.sbGateContactLabel)}</span>
+        <span class="sb-gate-contact-id mono selectable">${escapeHTML(dict.sbGateContactId)}</span>
+      </div>
+      <div class="sb-gate-feats">
+        <div class="sb-gate-feat">
+          <div class="sb-gate-feat-title">${escapeHTML(dict.sbGateFeat1Title)}</div>
+          <div class="sb-gate-feat-desc">${escapeHTML(dict.sbGateFeat1Desc)}</div>
+        </div>
+        <div class="sb-gate-feat">
+          <div class="sb-gate-feat-title">${escapeHTML(dict.sbGateFeat2Title)}</div>
+          <div class="sb-gate-feat-desc">${escapeHTML(dict.sbGateFeat2Desc)}</div>
+        </div>
+        <div class="sb-gate-feat">
+          <div class="sb-gate-feat-title">${escapeHTML(dict.sbGateFeat3Title)}</div>
+          <div class="sb-gate-feat-desc">${escapeHTML(dict.sbGateFeat3Desc)}</div>
+        </div>
+      </div>
+      <div class="sb-gate-foot">${escapeHTML(dict.sbGateFoot)}</div>
+    </div>
+  `;
+}
+
+function renderSingBoxView() {
+  const dict = u();
+  const ov = state.data?.overview || {};
+  const enabled = Boolean(ov.singBoxEnabled);
+  if (els.sbGate) els.sbGate.hidden = enabled;
+  if (els.sbLive) els.sbLive.hidden = !enabled;
+  if (!enabled) {
+    renderSingBoxGate();
+    return;
+  }
+
+  const domains = state.data?.singBoxDomains || [];
+  const alerts = state.data?.singBoxAlerts || [];
+  const nonComp = Number(ov.singBoxNonCompliantCount || 0);
+
+  const isDanger = nonComp > 0;
+  els.sbBanner.classList.toggle('is-danger', isDanger);
+  els.sbBannerDot.classList.toggle('is-safe', !isDanger);
+  els.sbBannerDot.classList.toggle('is-danger', isDanger);
+  els.sbBannerTitle.textContent = isDanger
+    ? dict.sbDangerTitle(nonComp)
+    : dict.sbSafeTitle;
+  els.sbBannerSub.textContent = dict.sbBannerSub(formatNumber(ov.singBoxTotalConns), domains.length, ov.singBoxLastIface);
+
+  const anth = ov.singBoxAnthropicConns || 0;
+  const brow = ov.singBoxBrowserConns || 0;
+  const other = Math.max(0, (ov.singBoxTotalConns || 0) - anth - brow);
+  els.sbRatioBar.innerHTML = `
+    <span style="flex:${Math.max(1, anth)};background:var(--green)"></span>
+    <span style="flex:${Math.max(1, brow)};background:var(--amber)"></span>
+    <span style="flex:${Math.max(1, other)};background:var(--blue)"></span>
+  `;
+  els.sbRatioLegend.innerHTML = `
+    <span>${escapeHTML(dict.sbRatioAnthropic(formatNumber(anth)))}</span>
+    <span>${escapeHTML(dict.sbRatioBrowser(formatNumber(brow)))}</span>
+    <span>${escapeHTML(dict.sbRatioOther(formatNumber(other)))}</span>
+  `;
+
+  // Filter domains
+  const q = state.sbQuery.trim().toLowerCase();
+  const filtered = domains.filter((item) => {
+    if (state.sbCategory !== 'all' && item.category !== state.sbCategory) return false;
+    if (q && !item.host.toLowerCase().includes(q) && !item.outbound.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  els.sbDomainTbody.innerHTML = filtered
+    .map((item) => {
+      const cat = DOMAIN_CATEGORY_META[item.category] || DOMAIN_CATEGORY_META.other;
+      const outBadge = item.isNonCompliant
+        ? `<span class="badge badge-high">${escapeHTML(item.outbound)}</span>`
+        : `<span class="badge badge-safe">${escapeHTML(dict.safeOutboundBadge)}</span>`;
+      return `<tr>
+        <td class="mono selectable">${escapeHTML(item.host)}</td>
+        <td><span class="badge badge-${cat.tone}">${escapeHTML(cat.label)}</span></td>
+        <td>${outBadge}</td>
+        <td class="num-col tabular">${formatNumber(item.count)}</td>
+        <td class="tabular" style="color:var(--text-tertiary)">${formatDateTime(item.lastTs, state.tz, false)}</td>
+      </tr>`;
+    })
+    .join('') || `<tr><td colspan="5" class="empty-state">${escapeHTML(dict.noMatchingDomains)}</td></tr>`;
+
+  // Alerts list
+  els.sbAlertCount.textContent = formatNumber(alerts.length);
+  els.sbAlertsList.innerHTML = alerts.length
+    ? alerts
+        .map((a) => {
+          const isCrit = a.level === 'CRITICAL' || a.kind === 'non_compliant_outbound';
+          return `<div class="alert-item${isCrit ? ' is-critical' : ''}">
+            <div class="alert-top tabular">
+              <span class="badge ${isCrit ? 'badge-high' : 'badge-neutral'}">${escapeHTML(a.level)} · ${escapeHTML(a.kind)}</span>
+              <span>${formatDateTime(a.ts, state.tz, true)}</span>
+            </div>
+            <div class="alert-msg mono selectable">${escapeHTML(a.message)}</div>
+          </div>`;
+        })
+        .join('')
+    : `<div class="empty-state">${escapeHTML(dict.noAlertsRecorded)}</div>`;
 }
 
 // ---------- Data Loading & Refresh ----------
@@ -1050,6 +1320,7 @@ function renderAll(data, { preserveScroll = false } = {}) {
   renderOverviewStatic();
   renderTimelineViews();
   applyToolFilters({ preserveScroll });
+  renderSingBoxView();
   if (state.selectedToolID) {
     const tc = (data.toolCalls || []).find((x) => x.id === state.selectedToolID);
     if (tc) selectTool(tc, { toggleIfSame: false });
@@ -1067,17 +1338,14 @@ async function init() {
   setLoading(true);
   try {
     const prefs = await api.getPrefs();
-    setTimezone(prefs.tz || LOCAL_TZ_ID, {
-      altTz: prefs.altTz || DEFAULT_ALT_TZ,
-      sync: false,
-      immediate: true,
-    });
+    setLanguage(prefs.lang || getLang(), { immediate: true });
+    setTimezone(prefs.tz || LOCAL_TZ_ID, { altTz: prefs.altTz || DEFAULT_ALT_TZ, sync: false, immediate: true });
     setTab('overview', true);
     const data = await api.getSummary();
     renderAll(data);
   } catch (err) {
     els.topDot.classList.replace('is-safe', 'is-danger');
-    els.topSub.textContent = '加载失败：' + String(err?.message || err);
+    els.topSub.textContent = u().loadFailed(String(err?.message || err));
   } finally {
     setLoading(false);
   }
@@ -1089,19 +1357,27 @@ async function triggerRefresh(silent = false) {
   try {
     if (state.tab === 'rootTokens') {
       const data = await RootTokenView.refresh();
-      if (!silent) showToast(`多 Agent Token 增量同步完成 · ${data.scanDurationMs}ms`);
+      if (!silent) showToast(u().rootSyncDone(data.scanDurationMs));
       return;
     }
     const data = await api.refresh();
     state.detailCache.clear();
     renderAll(data, { preserveScroll: true });
-    if (!silent) showToast(`增量同步完成 · ${data.scanDurationMs}ms`);
+    if (!silent) showToast(u().auditSyncDone(data.scanDurationMs));
   } catch (err) {
-    if (!silent) showToast('刷新失败：' + String(err?.message || err).slice(0, 36));
+    if (!silent) showToast(u().refreshFailed(String(err?.message || err).slice(0, 36)));
   } finally {
     setLoading(false);
   }
 }
+
+window.addEventListener('message', (e) => {
+  const msg = e.data;
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'lightty:usage-lang' && (msg.lang === 'en' || msg.lang === 'zh')) {
+    if (msg.lang !== getLang()) setLanguage(msg.lang);
+  }
+});
 
 // ---------- Event Listeners ----------
 
@@ -1114,40 +1390,54 @@ els.navSwitch.addEventListener('click', (e) => {
 els.tzSwitch.addEventListener('click', (e) => {
   const btn = e.target.closest('.seg-btn');
   if (!btn) return;
-  const targetTz = btn.dataset.slot === 'local' ? LOCAL_TZ_ID : state.altTz;
-  if (targetTz === state.tz) return;
-  setTimezone(targetTz, { sync: true });
+  const target = btn.dataset.slot === 'alt' ? state.altTz : LOCAL_TZ_ID;
+  if (target === state.tz) return;
+  setTimezone(target, { sync: true });
 });
 
-els.tzConfigBtn.addEventListener('click', (e) => {
+els.tzConfigBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
   setTzPopoverOpen(!state.tzPopoverOpen);
 });
 
-els.tzPresetGrid.addEventListener('click', (e) => {
-  const btn = e.target.closest('[data-iana]');
+els.tzPresetGrid?.addEventListener('click', (e) => {
+  const btn = e.target.closest('.tz-preset-btn');
   if (!btn) return;
   const iana = btn.dataset.iana;
-  setTimezone(iana, { altTz: iana, sync: true, immediate: true });
+  if (!iana) return;
+  setTimezone(iana, { altTz: iana, sync: true });
   setTzPopoverOpen(false);
 });
 
-els.tzCustomForm.addEventListener('submit', (e) => {
+els.tzCustomForm?.addEventListener('submit', (e) => {
   e.preventDefault();
-  const raw = els.tzCustomInput.value.trim();
-  if (!raw || raw === LOCAL_TZ_ID || !isValidTimeZone(raw)) {
-    els.tzCustomErr.textContent = '无效的 IANA 时区，请尝试如 UTC、Asia/Tokyo 或 America/New_York';
-    els.tzCustomErr.hidden = false;
+  const raw = (els.tzCustomInput?.value || '').trim();
+  if (!isValidTimeZone(raw) || raw === LOCAL_TZ_ID) {
+    if (els.tzCustomErr) {
+      els.tzCustomErr.textContent = u().tzCustomInvalid;
+      els.tzCustomErr.hidden = false;
+    }
     return;
   }
   const normalized = normalizeTimeZone(raw, DEFAULT_ALT_TZ);
-  setTimezone(normalized, { altTz: normalized, sync: true, immediate: true });
+  setTimezone(normalized, { altTz: normalized, sync: true });
   setTzPopoverOpen(false);
 });
 
 document.addEventListener('click', (e) => {
-  if (state.tzPopoverOpen && !els.tzControlWrap.contains(e.target)) {
+  if (state.tzPopoverOpen && els.tzControlWrap && !els.tzControlWrap.contains?.(e.target)) {
     setTzPopoverOpen(false);
+  }
+});
+
+els.ovSafetyCard?.addEventListener('click', () => {
+  const ov = state.data?.overview || {};
+  if (!ov.singBoxEnabled && !ov.highRiskCount) {
+    setTab('singbox');
+  } else if (ov.highRiskCount > 0) {
+    jumpToToolsWithContext({ riskFilter: 'high' });
+  } else {
+    setTab('singbox');
   }
 });
 
@@ -1156,7 +1446,7 @@ document.getElementById('minBtn')?.addEventListener('click', () => window.mygo?.
 document.getElementById('maxBtn')?.addEventListener('click', () => window.mygo?.window?.toggleMaximize?.());
 document.getElementById('closeBtn')?.addEventListener('click', () => api.quitApp());
 
-// Risk pills: click once to activate, click again to reset back to 'all' ("按下去有回应，再按能收回")
+// Risk pills: click once to activate, click again to reset back to 'all'
 els.riskPills.addEventListener('click', (e) => {
   const btn = e.target.closest('.pill-btn');
   if (!btn) return;
@@ -1241,11 +1531,11 @@ els.copyParamsBtn.addEventListener('click', async () => {
   const text = els.dParams.textContent || '';
   const markCopied = () => {
     els.copyParamsBtn.classList.add('is-copied');
-    els.copyBtnText.textContent = '已复制';
+    els.copyBtnText.textContent = u().copied;
     clearTimeout(copyResetTimer);
     copyResetTimer = setTimeout(() => {
       els.copyParamsBtn.classList.remove('is-copied');
-      els.copyBtnText.textContent = '复制参数';
+      els.copyBtnText.textContent = u().copyArgs;
     }, 1400);
   };
   try {
@@ -1257,8 +1547,25 @@ els.copyParamsBtn.addEventListener('click', async () => {
       markCopied();
       return;
     }
-    showToast('复制失败，请手动选中复制');
+    showToast(u().copyFailedToast);
   }
+});
+
+// sing-box filters
+els.sbCatPills.addEventListener('click', (e) => {
+  const btn = e.target.closest('.pill-btn');
+  if (!btn) return;
+  const cat = btn.dataset.cat;
+  state.sbCategory = state.sbCategory === cat && cat !== 'all' ? 'all' : cat;
+  els.sbCatPills.querySelectorAll('.pill-btn').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.cat === state.sbCategory);
+  });
+  renderSingBoxView();
+});
+
+els.sbSearchInput.addEventListener('input', () => {
+  state.sbQuery = els.sbSearchInput.value;
+  renderSingBoxView();
 });
 
 // Keyboard ergonomics (Ctrl+F, ArrowUp/Down, Esc)
@@ -1321,13 +1628,33 @@ if (typeof ResizeObserver === 'function' && document.body) {
   new ResizeObserver(syncLayoutOnResize).observe(document.body);
 }
 
+export const AuditInspectorView = {
+  accept(data) {
+    state.detailCache.clear();
+    renderAll(data, { preserveScroll: true });
+  },
+  setLang(lang) {
+    setLanguage(lang, { immediate: true });
+  },
+  setTab(tab) {
+    setTab(tab, true);
+  },
+  selectTool(tc) {
+    return selectTool(tc, { toggleIfSame: false });
+  },
+};
+
 syncReduceMotionAttr();
 initTrendInteractions();
-init();
 
-// Gentle silent incremental refresh every 60s without resetting scroll or filters
-// Embedded inside Lightty: skip polling when the dashboard iframe is hidden.
-setInterval(() => {
-  if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
-  triggerRefresh(true);
-}, 60000);
+if (!window.__LIGHTTY_NO_AUTO_INIT__) {
+  init();
+
+  // Gentle silent incremental refresh every 60s without resetting scroll or filters
+  // Embedded inside Lightty: skip polling when the dashboard iframe is hidden.
+  const pollTimer = setInterval(() => {
+    if (document.hidden || window.innerWidth === 0 || window.innerHeight === 0) return;
+    triggerRefresh(true);
+  }, 60000);
+  pollTimer.unref?.();
+}

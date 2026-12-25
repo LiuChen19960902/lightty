@@ -6,7 +6,8 @@ export function ConflictDialog({ store }: { store: WorkspaceStore }) {
   const ref = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const tab = store.conflict,
-    q = store.question;
+    q = store.question,
+    { t } = store;
   useLayoutEffect(() => {
     const dialog = ref.current!;
     if (tab || q) {
@@ -28,22 +29,22 @@ export function ConflictDialog({ store }: { store: WorkspaceStore }) {
   return (
     <dialog ref={ref} aria-labelledby="dialog-title" onCancel={cancel}>
       <header>
-        <strong id="dialog-title">{tab ? "磁盘上的文件已更改" : q?.title}</strong>
-        <button aria-label="关闭对话框" onClick={cancel}>
+        <strong id="dialog-title">{tab ? t.fileChangedOnDisk : q?.title}</strong>
+        <button aria-label={t.closeDialog} onClick={cancel}>
           <X />
         </button>
       </header>
       {tab ? (
         <>
           <p className="file-path">{tab.path}</p>
-          <p>重新加载会丢弃编辑器中的修改。强制覆盖会替换磁盘上的内容。</p>
+          <p>{t.conflictDescription}</p>
           <footer>
-            <button onClick={() => resolve("reload")}>重新加载磁盘版本</button>
+            <button onClick={() => resolve("reload")}>{t.reloadFromDisk}</button>
             <button className="danger" onClick={() => resolve("force")}>
-              强制覆盖磁盘
+              {t.overwriteDisk}
             </button>
             <button className="primary" onClick={() => resolve("copy")}>
-              另存为新文件
+              {t.saveAsNewFile}
             </button>
           </footer>
         </>
@@ -64,7 +65,7 @@ export function ConflictDialog({ store }: { store: WorkspaceStore }) {
             )}
             <footer>
               <button type="button" onClick={cancel}>
-                取消
+                {t.cancel}
               </button>
               <button className={q.danger ? "danger" : "primary"} type="submit">
                 {q.action}

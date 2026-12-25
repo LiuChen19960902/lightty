@@ -22,7 +22,7 @@ const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 const MAX_LINE_CHARS = 4000;
 
 function clip(text: string) {
-  return text.length > MAX_LINE_CHARS ? text.slice(0, MAX_LINE_CHARS) + " …（该行过长已截断）" : text;
+  return text.length > MAX_LINE_CHARS ? text.slice(0, MAX_LINE_CHARS) + " ... (line truncated)" : text;
 }
 
 export function parseUnifiedDiff(raw: string): ParsedDiff {
@@ -55,7 +55,7 @@ export function parseUnifiedDiff(raw: string): ParsedDiff {
     }
   }
 
-  // 将连续删除块与相邻新增块逐行对齐，生成左右分栏视图。
+  // Pair consecutive deletion blocks with adjacent addition blocks to build side-by-side rows.
   const split: SplitRow[] = [];
   let i = 0;
   while (i < lines.length) {

@@ -1,7 +1,7 @@
-export function HtmlPreview({ src }: { src: string }) {
+export function HtmlPreview({ src, title = "HTML Live Preview" }: { src: string; title?: string }) {
   return (
     <iframe
-      title="HTML 实时预览"
+      title={title}
       sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
       src={src}
     />

@@ -1,0 +1,16 @@
+[package]
+name = "canvas-mcp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "lightty-canvas-mcp"
+path = "src/main.rs"
+
+[dependencies]
+rustix = { version = "1", features = ["fs", "process"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

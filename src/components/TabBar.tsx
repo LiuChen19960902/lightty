@@ -7,14 +7,16 @@ import {
   Globe,
   SquarePen,
   Save,
+  Workflow,
   X,
   PanelRightClose,
 } from "lucide-react";
-import { basename, servicePreviewLabel, writable, type WorkspaceStore } from "../state/workspaceStore";
+import { basename, parent, servicePreviewLabel, writable, type WorkspaceStore } from "../state/workspaceStore";
 import { FileIcon } from "./FileIcons";
 
 export function TabBar({ store }: { store: WorkspaceStore }) {
   const active = store.active;
+  const { t } = store;
   const list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const container = list.current!;
@@ -29,17 +31,23 @@ export function TabBar({ store }: { store: WorkspaceStore }) {
     <div className="tabbar">
       <div
         role="tablist"
-        aria-label="文件标签"
+        aria-label={t.fileTabs}
         ref={list}
         onWheel={(e) => {
           e.currentTarget.scrollLeft += e.deltaY;
         }}
       >
         {store.space.tabs.map((tab) => {
-          const label = tab.service ? servicePreviewLabel(tab.service.url) : basename(tab.path);
-          const tooltip = tab.service
-            ? tab.service.url || "本地服务预览"
-            : (tab.diff ? (tab.diff.staged ? "[暂存 Diff] " : "[Diff] ") : "") + tab.path;
+          const label = tab.canvas
+            ? t.canvasTabLabel(basename(parent(parent(tab.canvas.canvasPath))))
+            : tab.service
+              ? servicePreviewLabel(tab.service.url, store.lang)
+              : basename(tab.path);
+          const tooltip = tab.canvas
+            ? t.canvasTabTooltip(tab.canvas.canvasPath)
+            : tab.service
+              ? tab.service.url || t.localServicePreview
+              : (tab.diff ? (tab.diff.staged ? t.stagedDiffPrefix : t.diffPrefix) : "") + tab.path;
           return (
             <div
               key={tab.id}
@@ -47,7 +55,9 @@ export function TabBar({ store }: { store: WorkspaceStore }) {
               title={tooltip}
             >
               <button role="tab" aria-selected={active === tab} onClick={() => store.activate(tab)}>
-                {tab.service ? (
+                {tab.canvas ? (
+                  <Workflow className="service-tab-icon" />
+                ) : tab.service ? (
                   <Globe className="service-tab-icon" />
                 ) : tab.diff ? (
                   <GitCompareArrows className="diff-tab-icon" />
@@ -55,12 +65,12 @@ export function TabBar({ store }: { store: WorkspaceStore }) {
                   <FileIcon path={tab.path} />
                 )}
                 <span>{label}</span>
-                {tab.diff && <small>{tab.diff.staged ? "暂存" : "Diff"}</small>}
-                {tab.hasDiskConflict && <AlertTriangle className="warning" aria-label="磁盘冲突" />}
-                {tab.isDirty && <i aria-label="未保存" />}
+                {tab.diff && <small>{tab.diff.staged ? t.staged : t.diffBadge}</small>}
+                {tab.hasDiskConflict && <AlertTriangle className="warning" aria-label={t.diskConflict} />}
+                {tab.isDirty && <i aria-label={t.unsaved} />}
               </button>
               <button
-                aria-label={"关闭 " + label}
+                aria-label={t.closeTabLabel(label)}
                 className="close"
                 disabled={tab.saving}
                 onClick={() => store.run(store.close(tab))}
@@ -73,16 +83,16 @@ export function TabBar({ store }: { store: WorkspaceStore }) {
       </div>
       {active && (
         <div className="tab-actions">
-          {!active.diff && !active.service && (
+          {!active.diff && !active.service && !active.canvas && (
             <>
               <button
-                title="查看当前文件 Git Diff"
+                title={t.viewGitDiffCurrent}
                 onClick={() => store.run(store.openDiffForFile(active.path))}
               >
                 <GitCompareArrows />
               </button>
               <button
-                title="保存 (Ctrl+S)"
+                title={t.saveShortcut}
                 disabled={!writable(active) || active.saving}
                 onClick={() => store.run(store.save(active))}
               >
@@ -90,13 +100,13 @@ export function TabBar({ store }: { store: WorkspaceStore }) {
               </button>
             </>
           )}
-          {!active.diff && !active.service && active.preview && (
-            <div className="mode-group" role="group" aria-label="视图模式">
+          {!active.diff && !active.service && !active.canvas && active.preview && (
+            <div className="mode-group" role="group" aria-label={t.viewMode}>
               {(
                 [
-                  ["edit", "仅编辑", SquarePen],
-                  ...(active.preview === "markdown" ? ([["split", "左右分栏", Columns2]] as const) : []),
-                  ["preview", "仅预览", Eye],
+                  ["edit", t.editOnly, SquarePen],
+                  ...(active.preview === "markdown" ? ([["split", t.splitView, Columns2]] as const) : []),
+                  ["preview", t.previewOnly, Eye],
                 ] as const
               ).map(([mode, label, Icon]) => (
                 <button
@@ -113,7 +123,7 @@ export function TabBar({ store }: { store: WorkspaceStore }) {
               ))}
             </div>
           )}
-          <button title="收起编辑与预览" onClick={() => store.toggleInspector()}>
+          <button title={t.collapseEditorAndPreview} onClick={() => store.toggleInspector()}>
             <PanelRightClose />
           </button>
         </div>

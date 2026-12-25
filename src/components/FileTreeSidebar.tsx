@@ -37,6 +37,7 @@ function TreeMenu({
 }) {
   const menu = useRef<HTMLDivElement>(null);
   const entry = store.space.selected;
+  const { t } = store;
   const path = entry?.path ?? store.root;
   const directory = !entry || isDir(entry);
   useLayoutEffect(() => {
@@ -76,24 +77,24 @@ function TreeMenu({
         if (e.key === "Escape") close();
       }}
     >
-      {item(Terminal, "以此目录新建项目空间", () =>
+      {item(Terminal, t.newProjectSpaceHere, () =>
         store.createSpace(store.targetDir, basename(store.targetDir), store.space.remote),
       )}
-      {entry && !directory && item(GitCompareArrows, "查看 Git Diff", () => store.openDiffForFile(entry.path))}
+      {entry && !directory && item(GitCompareArrows, t.viewGitDiff, () => store.openDiffForFile(entry.path))}
       <hr />
-      {item(FilePlus2, "新建文件", () => store.create(false))}
-      {item(FolderPlus, "新建文件夹", () => store.create(true))}
-      {directory && item(Star, store.stars.includes(path) ? "取消收藏" : "收藏目录", () => store.star(path))}
+      {item(FilePlus2, t.newFile, () => store.create(false))}
+      {item(FolderPlus, t.newFolder, () => store.create(true))}
+      {directory && item(Star, store.stars.includes(path) ? t.removeBookmark : t.bookmarkFolder, () => store.star(path))}
       <hr />
-      {item(Copy, "复制 POSIX 路径", () => navigator.clipboard.writeText(path))}
-      {!store.space.remote && item(Copy, "复制 Windows UNC 路径", () => navigator.clipboard.writeText(unc))}
-      {item(SquareTerminal, "在外部 Windows Terminal 中打开", () => store.externalTerminal())}
-      {!store.space.remote && item(FolderOpen, "在资源管理器中显示", () => store.reveal(path, directory))}
+      {item(Copy, t.copyPosixPath, () => navigator.clipboard.writeText(path))}
+      {!store.space.remote && item(Copy, t.copyWindowsUncPath, () => navigator.clipboard.writeText(unc))}
+      {item(SquareTerminal, t.openInWindowsTerminal, () => store.externalTerminal())}
+      {!store.space.remote && item(FolderOpen, t.showInExplorer, () => store.reveal(path, directory))}
       {entry && (
         <>
           <hr />
-          {item(Pencil, "重命名", () => store.rename(entry))}
-          {item(Trash2, "删除", () => store.remove(entry))}
+          {item(Pencil, t.rename, () => store.rename(entry))}
+          {item(Trash2, t.deleteAction, () => store.remove(entry))}
         </>
       )}
     </div>
@@ -104,6 +105,7 @@ const ROW = 28;
 export function FileTreeSidebar({ store }: { store: WorkspaceStore }) {
   if (store.online) return <ConnectedTree store={store} />;
   const status = store.connection;
+  const { t } = store;
   return (
     <>
       <div className="project-heading">
@@ -112,13 +114,13 @@ export function FileTreeSidebar({ store }: { store: WorkspaceStore }) {
       <div className="remote-state" role="status">
         <b>{store.space.remote?.host}</b>
         {status?.kind === "connecting" ? (
-          <p>正在连接远程目录…</p>
+          <p>{t.connectingRemoteDir}</p>
         ) : (
           <>
-            <p>远程目录未连接{status?.kind === "offline" && " · " + status.reason}</p>
+            <p>{t.remoteDirDisconnected}{status?.kind === "offline" && " · " + status.reason}</p>
             <button onClick={() => store.switchSpace(store.space)}>
               <RefreshCw />
-              重连目录树
+              {t.reconnectFileTree}
             </button>
           </>
         )}
@@ -136,7 +138,7 @@ function statusClass(code: string) {
 }
 
 function GitChangesPanel({ store }: { store: WorkspaceStore }) {
-  const space = store.space;
+  const { space, t } = store;
   const st = space.gitStatus;
   const staged: Array<{ item: GitChangeItem; code: string }> = [];
   const unstaged: Array<{ item: GitChangeItem; code: string; untracked: boolean }> = [];
@@ -164,11 +166,11 @@ function GitChangesPanel({ store }: { store: WorkspaceStore }) {
       <div className="git-bar">
         <GitBranch />
         <span className="file-path" title={st?.repo_root ?? store.root}>
-          {st?.is_repo ? (st.branch ?? "HEAD") : "Git 变更"}
+          {st?.is_repo ? (st.branch ?? "HEAD") : t.gitChanges}
         </span>
         {st?.is_repo && <small className="git-count">{staged.length + unstaged.length}</small>}
         <button
-          title="刷新 Git 状态"
+          title={t.refreshGitStatus}
           disabled={space.gitLoading}
           onClick={() => store.run(store.loadGitStatus(space))}
         >
@@ -176,19 +178,19 @@ function GitChangesPanel({ store }: { store: WorkspaceStore }) {
         </button>
       </div>
       {space.gitLoading && !st ? (
-        <div className="git-empty">正在读取 Git 变更…</div>
+        <div className="git-empty">{t.loadingGitChanges}</div>
       ) : space.gitError ? (
         <div className="git-empty">{space.gitError}</div>
       ) : !st?.is_repo ? (
-        <div className="git-empty">当前目录不在 Git 仓库内。</div>
+        <div className="git-empty">{t.notGitRepo}</div>
       ) : staged.length === 0 && unstaged.length === 0 ? (
-        <div className="git-empty">工作区干净，没有未提交的更改。</div>
+        <div className="git-empty">{t.workingTreeClean}</div>
       ) : (
         <div className="git-list">
           {staged.length > 0 && (
             <div className="git-section">
               <div className="git-section-head">
-                <span>已暂存</span>
+                <span>{t.staged}</span>
                 <small>{staged.length}</small>
               </div>
               {staged.map(({ item, code }) => {
@@ -225,7 +227,7 @@ function GitChangesPanel({ store }: { store: WorkspaceStore }) {
           {unstaged.length > 0 && (
             <div className="git-section">
               <div className="git-section-head">
-                <span>工作区更改</span>
+                <span>{t.changes}</span>
                 <small>{unstaged.length}</small>
               </div>
               {unstaged.map(({ item, code, untracked }) => {
@@ -264,7 +266,7 @@ function GitChangesPanel({ store }: { store: WorkspaceStore }) {
               })}
             </div>
           )}
-          {st.truncated && <div className="git-empty">变更过多，仅展示前 2000 项。</div>}
+          {st.truncated && <div className="git-empty">{t.tooManyChanges}</div>}
         </div>
       )}
     </div>
@@ -273,8 +275,9 @@ function GitChangesPanel({ store }: { store: WorkspaceStore }) {
 
 function ConnectedTree({ store }: { store: WorkspaceStore }) {
   const [path, setPath] = useState(store.root);
-  const space = store.space;
+  const { space, t } = store;
   const scroller = useRef<HTMLDivElement>(null);
+  const lastAppliedScrollSeq = useRef(0);
   const [height, setHeight] = useState(0);
   const [offset, setOffset] = useState(space.treeOffset);
   const [menu, setMenu] = useState<{ x: number; y: number }>();
@@ -291,6 +294,24 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
     setPath(store.root);
     setMenu(undefined);
   }, [store.root, space.sidebarView]);
+  useLayoutEffect(() => {
+    if (
+      !space.scrollTargetSeq ||
+      !space.scrollTargetPath ||
+      space.scrollTargetSeq === lastAppliedScrollSeq.current ||
+      !scroller.current
+    )
+      return;
+    const idx = space.rows.findIndex((r) => "entry" in r && r.entry.path === space.scrollTargetPath);
+    if (idx < 0) return;
+    lastAppliedScrollSeq.current = space.scrollTargetSeq;
+    space.scrollTargetPath = undefined;
+    const viewH = scroller.current.clientHeight || height || 300;
+    const targetTop = Math.max(0, idx * ROW - Math.floor(viewH / 2) + Math.floor(ROW / 2));
+    scroller.current.scrollTop = targetTop;
+    space.treeOffset = targetTop;
+    setOffset(targetTop);
+  }, [space.scrollTargetSeq, space.scrollTargetPath, space.rows, height, space]);
   const rows = store.space.rows;
   const first = Math.floor(offset / ROW);
   const count = Math.ceil((offset + height) / ROW) - first;
@@ -310,32 +331,32 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
         <strong title={space.name + "\n" + store.root}>{basename(store.root)}</strong>
         <button
           aria-pressed={space.sidebarView === "git"}
-          title={space.sidebarView === "git" ? "返回文件目录树" : "查看 Git 变更与 Diff"}
+          title={space.sidebarView === "git" ? t.backToFileTree : t.viewGitChangesAndDiff}
           onClick={() => store.setSidebarView(space.sidebarView === "git" ? "files" : "git")}
         >
           <GitCompareArrows />
         </button>
         <button
           aria-pressed={space.followFocus}
-          title={space.followFocus ? "跟随焦点目录（点击锁定）" : "已锁定目录（点击开启跟随）"}
+          title={space.followFocus ? t.followingFocusTitle : t.lockedFocusTitle}
           onClick={() => store.toggleFollowFocus()}
         >
           <LocateFixed />
         </button>
         {space.sidebarView === "files" && (
           <>
-            <button title="新建文件" onClick={() => store.run(store.create(false))}>
+            <button title={t.newFile} onClick={() => store.run(store.create(false))}>
               <FilePlus2 />
             </button>
-            <button title="新建文件夹" onClick={() => store.run(store.create(true))}>
+            <button title={t.newFolder} onClick={() => store.run(store.create(true))}>
               <FolderPlus />
             </button>
-            <button title="刷新文件树" onClick={() => store.run(store.refresh())}>
+            <button title={t.refreshFileTree} onClick={() => store.run(store.refresh())}>
               <RefreshCw />
             </button>
             <button
               aria-pressed={space.showHidden}
-              title="显示隐藏文件"
+              title={t.showHiddenFiles}
               onClick={() => {
                 space.showHidden = !space.showHidden;
                 store.run(store.refresh());
@@ -344,7 +365,7 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
               {space.showHidden ? <Eye /> : <EyeOff />}
             </button>
             <button
-              title="全部折叠"
+              title={t.collapseAll}
               onClick={() => {
                 expanded.clear();
                 store.space.selected = undefined;
@@ -362,7 +383,7 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
         <>
       <div className="tree-location">
         <button
-          title="上一级"
+          title={t.parentDirectory}
           disabled={store.root === "/"}
           onClick={() => store.run(store.navigate(parent(store.root)))}
         >
@@ -377,7 +398,7 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
         >
           <FolderOpen />
           <input
-            aria-label="Linux 路径"
+            aria-label={t.linuxPath}
             title={store.root}
             spellCheck={false}
             value={path}
@@ -389,7 +410,7 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
           />
           <button
             type="button"
-            title={store.stars.includes(store.root) ? "取消收藏" : "收藏当前目录"}
+            title={store.stars.includes(store.root) ? t.removeBookmark : t.bookmarkCurrentDir}
             onClick={() => store.star(store.root)}
           >
             <Star fill={store.stars.includes(store.root) ? "currentColor" : "none"} />
@@ -429,9 +450,15 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
                 key={entry.path}
                 className="tree-row"
                 style={style}
+                draggable={!dir}
                 aria-expanded={dir ? open : undefined}
                 aria-current={store.space.selected?.path === entry.path ? "true" : undefined}
                 title={entry.path + (entry.symlink_target ? " → " + entry.symlink_target : "")}
+                onDragStart={(e) => {
+                  if (dir) return;
+                  e.dataTransfer.setData("application/x-lightty-path", entry.path);
+                  e.dataTransfer.effectAllowed = "copy";
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   store.run(store.select(entry));

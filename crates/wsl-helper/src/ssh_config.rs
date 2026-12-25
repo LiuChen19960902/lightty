@@ -36,7 +36,7 @@ impl Config {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            // 不让宽泛的 Include 通配符遍历密钥、凭据和 SSH 状态文件。
+            // Prevent broad Include globs from reading private keys, credentials, or SSH state files.
             let lower = name.to_ascii_lowercase();
             if lower.starts_with("id_")
                 || lower.starts_with(".")

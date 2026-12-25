@@ -193,7 +193,9 @@ export const api = {
     const params = new URLSearchParams(window.location.search);
     const tz = params.get('tz') || localStorage.getItem('lightty_usage_tz') || 'local';
     const altTz = params.get('altTz') || localStorage.getItem('lightty_usage_alt_tz') || 'UTC';
-    return { tz, altTz };
+    const rawLang = params.get('lang') || localStorage.getItem('lightty_usage_lang') || 'en';
+    const lang = rawLang === 'zh' ? 'zh' : 'en';
+    return { tz, altTz, lang };
   },
   async setTimezone(tz, altTz) {
     localStorage.setItem('lightty_usage_tz', tz);

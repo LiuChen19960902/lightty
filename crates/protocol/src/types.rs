@@ -52,7 +52,7 @@ mod timestamp {
     }
 }
 
-/// 经校验的 Linux 绝对路径，保证以 '/' 开头且不含 '\0' 字节。
+/// Validated Linux absolute path, guaranteed to start with '/' and contain no '\0' bytes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct GuestPosixPath(String);
@@ -186,20 +186,24 @@ pub enum HelperRequest {
         path: GuestPosixPath,
         recursive: bool,
     },
-    /// 幂等集合调和：使当前 NonRecursive inotify 监控集合精确收敛为 dirs。
+    /// Idempotent watch-set reconciliation: converges the active NonRecursive inotify watches to `dirs`.
     SyncWatches {
         dirs: Vec<GuestPosixPath>,
     },
-    /// 校验预览边界后开启 64KiB StreamChunk 字节流下发。
+    /// Validates preview boundaries and starts streaming 64 KiB `StreamChunk` payloads, supporting offset/length slicing for video Range seeks.
     OpenPreviewStream {
         preview_root: GuestPosixPath,
         relative_path: String,
+        #[serde(default)]
+        offset: u64,
+        #[serde(default)]
+        max_bytes: Option<u64>,
     },
-    /// 查询目录所在 Git 仓库的分支与变更列表（非仓库时返回 is_repo=false）。
+    /// Queries branch and changed-file list for the Git repository containing `path` (`is_repo=false` outside a repo).
     GitStatus {
         path: GuestPosixPath,
     },
-    /// 读取单个文件的统一格式 Git Diff（支持暂存、工作区及未跟踪文件）。
+    /// Reads a single file's unified Git diff (supports staged, worktree, and untracked files).
     GitDiff {
         repo_root: GuestPosixPath,
         rel_path: String,
@@ -208,26 +212,26 @@ pub enum HelperRequest {
         #[serde(default)]
         untracked: bool,
     },
-    /// 将宿主机剪贴板或拖放的二进制图片暂存为临时文件，供终端与 herdr 识别。
+    /// Stages a binary image from the host clipboard or drag-and-drop into a temp file for terminals and herdr.
     StageTempFile {
         ext: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         data: Vec<u8>,
     },
-    /// 获取或增量刷新 AI Agent 行为审计摘要（剥离大体积工具参数正文）。
+    /// Fetches or incrementally refreshes the AI agent behavior audit summary (stripping large tool-argument bodies).
     UsageAuditSummary {
         #[serde(default)]
         force_refresh: bool,
     },
-    /// 查询单条工具调用的完整参数详情。
+    /// Fetches full argument details for a single tool call.
     UsageAuditToolDetail {
         id: String,
     },
-    /// 在全部工具调用（含完整参数）中执行全文检索，返回匹配的 ID 列表。
+    /// Runs full-text search across all tool calls (including full arguments) and returns matching IDs.
     UsageAuditSearch {
         query: String,
     },
-    /// 获取或增量刷新 Root Token 用量与缓存冷却快照。
+    /// Fetches or incrementally refreshes the Root Token usage and cache-cooldown snapshot.
     UsageRootTokens {
         #[serde(default)]
         force_refresh: bool,
@@ -299,7 +303,7 @@ impl TryFrom<String> for GuestPosixPath {
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         if !value.starts_with('/') || value.contains('\0') {
-            return Err("需要不含 NUL 的 Linux 绝对路径");
+            return Err("requires an absolute Linux path without NUL bytes");
         }
         Ok(Self(value))
     }
@@ -389,6 +393,8 @@ pub enum HelperResponse {
     Ack,
     StreamOpened {
         size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total_size: Option<u64>,
         mime_hint: Option<String>,
     },
     GitStatus(GitStatusOutcome),
@@ -396,7 +402,7 @@ pub enum HelperResponse {
     TempFileStaged {
         path: GuestPosixPath,
     },
-    /// 用量看板等大体积 JSON 载荷（超出单帧上限时自动通过流式附件下发）。
+    /// Large JSON payload for usage dashboards (automatically sent as a streaming attachment when exceeding single-frame limits).
     JsonPayload {
         json: String,
     },
@@ -485,7 +491,7 @@ mod tests {
             let json = serde_json::json!({"op":"stat_path","path":bad});
             assert!(serde_json::from_value::<HelperRequest>(json).is_err());
         }
-        for path in ["/", "/workspace", "//a/../b", "/含 空格/😀\n"] {
+        for path in ["/", "/workspace", "//a/../b", "/with space/😀\n"] {
             let guest = GuestPosixPath::try_from(path).unwrap();
             assert_eq!(serde_json::to_value(&guest).unwrap(), path);
             assert_eq!(guest.as_str(), path);
@@ -527,6 +533,7 @@ mod tests {
             }),
             HelperResponse::StreamOpened {
                 size: 0,
+                total_size: Some(0),
                 mime_hint: None,
             },
             HelperResponse::Ack,

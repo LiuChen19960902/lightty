@@ -87,7 +87,7 @@ fn select_root(
     file: &GuestPosixPath,
     override_root: Option<&GuestPosixPath>,
 ) -> io::Result<(GuestPosixPath, String)> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "文件必须位于预览根目录内");
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "File must be inside the preview root");
     let absolute = |p: &GuestPosixPath| {
         normalize(p.as_str())
             .map(|s| format!("/{s}"))
@@ -117,7 +117,7 @@ impl PreviewServer {
             .with_state(state.clone());
         let task = tokio::spawn(async move {
             if let Err(e) = axum::serve(listener, router).await {
-                eprintln!("预览服务已退出：{e}");
+                eprintln!("Preview server exited: {e}");
             }
         });
         Ok(Self { state, task })
@@ -234,19 +234,129 @@ fn resolve(state: &ServerState, headers: &HeaderMap, path: &str) -> Option<(Sess
     Some((session, normalize(&decoded)?))
 }
 
-async fn asset(session: Session, path: String) -> Result<Response, StatusCode> {
+/// Cap per-request bytes for open-ended Range requests (e.g. `<video>` initial `bytes=0-`)
+/// so seeking or cancelling playback cannot pin helper preview workers on hundreds of MiB.
+const MAX_OPEN_RANGE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_CLOSED_RANGE_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ByteRange {
+    FromTo { start: u64, end: u64 },
+    From { start: u64 },
+    Suffix { len: u64 },
+}
+
+fn parse_range(headers: &HeaderMap) -> Option<ByteRange> {
+    let raw = headers.get(header::RANGE)?.to_str().ok()?.trim();
+    let spec = raw.strip_prefix("bytes=")?.trim();
+    // Handle single contiguous ranges only; multi-range requests fall back to full response.
+    if spec.contains(',') {
+        return None;
+    }
+    let (left, right) = spec.split_once('-')?;
+    let left = left.trim();
+    let right = right.trim();
+    if left.is_empty() {
+        let len = right.parse::<u64>().ok()?;
+        (len > 0).then_some(ByteRange::Suffix { len })
+    } else if right.is_empty() {
+        let start = left.parse::<u64>().ok()?;
+        Some(ByteRange::From { start })
+    } else {
+        let start = left.parse::<u64>().ok()?;
+        let end = right.parse::<u64>().ok()?;
+        (start <= end).then_some(ByteRange::FromTo { start, end })
+    }
+}
+
+async fn asset(session: Session, path: String, range: Option<ByteRange>) -> Result<Response, StatusCode> {
     let client = session.client.upgrade().ok_or(StatusCode::FORBIDDEN)?;
     let content_type = mime(&path);
+
+    let (offset, max_bytes, is_suffix) = match range {
+        None => (0, None, false),
+        Some(ByteRange::From { start }) => (start, Some(MAX_OPEN_RANGE_BYTES), false),
+        Some(ByteRange::FromTo { start, end }) => (
+            start,
+            Some(
+                end.saturating_sub(start)
+                    .saturating_add(1)
+                    .min(MAX_CLOSED_RANGE_BYTES),
+            ),
+            false,
+        ),
+        Some(ByteRange::Suffix { .. }) => (0, Some(0), true),
+    };
+
     let (response, pending) = client
-        .preview(session.root, path)
+        .preview_range(session.root.clone(), path.clone(), offset, max_bytes)
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
+
     match response {
-        HelperResponse::StreamOpened { size, .. } => Ok(Response::builder()
-            .header(header::CONTENT_TYPE, content_type)
-            .header(header::CONTENT_LENGTH, size)
-            .body(Body::from_stream(pending.stream(size)))
-            .unwrap()),
+        HelperResponse::StreamOpened {
+            size, total_size, ..
+        } => {
+            let total = total_size.unwrap_or(size);
+            if is_suffix {
+                drop(pending);
+                let Some(ByteRange::Suffix { len }) = range else {
+                    unreachable!();
+                };
+                if total == 0 {
+                    return Ok(Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, "bytes */0")
+                        .body(Body::empty())
+                        .unwrap());
+                }
+                let count = len.min(total).min(MAX_CLOSED_RANGE_BYTES);
+                let start = total - count;
+                let (resp2, pending2) = client
+                    .preview_range(session.root, path, start, Some(count))
+                    .await
+                    .map_err(|_| StatusCode::BAD_GATEWAY)?;
+                let HelperResponse::StreamOpened { size: actual, .. } = resp2 else {
+                    return Err(StatusCode::BAD_GATEWAY);
+                };
+                let end = start + actual.saturating_sub(1);
+                return Ok(Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::CONTENT_LENGTH, actual)
+                    .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                    .body(Body::from_stream(pending2.stream(actual)))
+                    .unwrap());
+            }
+
+            if range.is_some() {
+                if total == 0 || offset >= total || size == 0 {
+                    drop(pending);
+                    return Ok(Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                        .body(Body::empty())
+                        .unwrap());
+                }
+                let end = offset + size - 1;
+                return Ok(Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_TYPE, content_type)
+                    .header(header::ACCEPT_RANGES, "bytes")
+                    .header(header::CONTENT_LENGTH, size)
+                    .header(header::CONTENT_RANGE, format!("bytes {offset}-{end}/{total}"))
+                    .body(Body::from_stream(pending.stream(size)))
+                    .unwrap());
+            }
+
+            Ok(Response::builder()
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_LENGTH, size)
+                .body(Body::from_stream(pending.stream(size)))
+                .unwrap())
+        }
         HelperResponse::Error(HelperError::NotFound { .. }) => Err(StatusCode::NOT_FOUND),
         HelperResponse::Error(
             HelperError::PreviewAccessForbidden { .. } | HelperError::PermissionDenied { .. },
@@ -260,8 +370,9 @@ async fn serve(
     uri: Uri,
     headers: HeaderMap,
 ) -> impl IntoResponse {
+    let range = parse_range(&headers);
     let response = match resolve(&state, &headers, uri.path()) {
-        Some((session, path)) => asset(session, path).await,
+        Some((session, path)) => asset(session, path, range).await,
         None => Err(StatusCode::FORBIDDEN),
     };
     (
@@ -467,7 +578,7 @@ pub(crate) mod http_tests {
         time::timeout,
     };
 
-    // 发原始请求，保留浏览器和 URL 库通常会提前折叠的 .. 段。
+    // Send raw HTTP requests to preserve `..` segments that browsers and URL libraries collapse early.
     pub(crate) async fn fetch(
         addr: SocketAddr,
         path: &str,
@@ -515,7 +626,7 @@ pub(crate) mod http_tests {
             (".env", "private"),
             (".env.example", "sample"),
             (".ssh/id_rsa", "private"),
-            ("pages/带 空格#%.html", "escaped"),
+            ("pages/caf\u{00E9} space#%.html", "escaped"),
         ] {
             fs::write(root.join(path), data).unwrap();
         }
@@ -607,7 +718,7 @@ pub(crate) mod http_tests {
             .create(
                 &client,
                 &guest(&root),
-                &guest(&root.join("pages/带 空格#%.html")),
+                &guest(&root.join("pages/caf\u{00E9} space#%.html")),
                 None,
             )
             .unwrap();
@@ -663,12 +774,82 @@ pub(crate) mod http_tests {
         assert!(String::from_utf8_lossy(&html).contains("Root Token"));
         let js = fetch(addr, &format!("{prefix}/shared/motion.js"), None, 200, "text/javascript").await;
         assert!(String::from_utf8_lossy(&js).contains("./api/summary"));
+        let i18n_js = fetch(addr, &format!("{prefix}/shared/i18n.js"), None, 200, "text/javascript").await;
+        assert!(String::from_utf8_lossy(&i18n_js).contains("applyDomI18n"));
         fetch(addr, "/usage/fake-token/inspector.html", None, 403, "").await;
         fetch(addr, &format!("{prefix}/missing.js"), None, 404, "").await;
         fetch(addr, &format!("{prefix}/api/search?q="), None, 200, "application/json").await;
 
         server.revoke_usage(&session.token);
         fetch(addr, &format!("{prefix}/inspector.html"), None, 403, "").await;
+        server.shutdown();
+        client.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn preview_supports_http_range_for_video_seeking() {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let file = tmp.path().join("clip.mp4");
+        fs::write(&file, b"0123456789abcdef").unwrap();
+        let client = local(|_| {}).await;
+        let server = PreviewServer::bind().await.unwrap();
+        let session = server
+            .create(&client, &guest(tmp.path()), &guest(&file), None)
+            .unwrap();
+        let url = Url::parse(&session.url).unwrap();
+        let addr = server.state.addr;
+
+        async fn fetch_range(addr: SocketAddr, path: &str, range: &str) -> (u16, String, Vec<u8>) {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: {addr}\r\nRange: {range}\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(req.as_bytes()).await.unwrap();
+            let mut raw = Vec::new();
+            stream.read_to_end(&mut raw).await.unwrap();
+            let split = raw.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let head = std::str::from_utf8(&raw[..split]).unwrap().to_owned();
+            let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+            (status, head, raw[split + 4..].to_vec())
+        }
+
+        let (st, head, body) = fetch_range(addr, url.path(), "bytes=4-9").await;
+        assert_eq!(st, 206);
+        assert!(head.contains("content-range: bytes 4-9/16"));
+        assert!(head.contains("accept-ranges: bytes"));
+        assert_eq!(body, b"456789");
+
+        let (st, head, body) = fetch_range(addr, url.path(), "bytes=12-").await;
+        assert_eq!(st, 206);
+        assert!(head.contains("content-range: bytes 12-15/16"));
+        assert_eq!(body, b"cdef");
+
+        let (st, head, body) = fetch_range(addr, url.path(), "bytes=-4").await;
+        assert_eq!(st, 206);
+        assert!(head.contains("content-range: bytes 12-15/16"));
+        assert_eq!(body, b"cdef");
+
+        let (st, head, _) = fetch_range(addr, url.path(), "bytes=99-120").await;
+        assert_eq!(st, 416);
+        assert!(head.contains("content-range: bytes */16"));
+
+        // Open-ended Range (bytes=0-) on large files must cap at MAX_OPEN_RANGE_BYTES so preview workers stay free
+        let big = tmp.path().join("big.mp4");
+        let big_len = (MAX_OPEN_RANGE_BYTES as usize) + 1024;
+        fs::write(&big, vec![0xABu8; big_len]).unwrap();
+        let big_session = server
+            .create(&client, &guest(tmp.path()), &guest(&big), None)
+            .unwrap();
+        let big_url = Url::parse(&big_session.url).unwrap();
+        let (st, head, body) = fetch_range(addr, big_url.path(), "bytes=0-").await;
+        assert_eq!(st, 206);
+        assert_eq!(body.len() as u64, MAX_OPEN_RANGE_BYTES);
+        assert!(head.contains(&format!(
+            "content-range: bytes 0-{}/{}",
+            MAX_OPEN_RANGE_BYTES - 1,
+            big_len
+        )));
+
         server.shutdown();
         client.shutdown().await.unwrap();
     }

@@ -105,7 +105,7 @@ function mountTerminal(host: HTMLDivElement, store: WorkspaceStore, tab: Termina
     earlyCwd.clear();
     earlyExits.clear();
   }
-  // 仅 Ctrl+左键打开 URL；本地空间里的本机环回地址直接走内置服务预览，外网地址走外部浏览器。
+  // Open URLs only on Ctrl+click; loopback URLs in local spaces open in the built-in service preview, external URLs open in the default browser.
   const openLink = (event: MouseEvent, url: string) => {
     if (!event.ctrlKey || !/^https?:\/\//i.test(url)) return;
     if (!tab.remote && !store.space.remote && isLocalServiceUrl(url)) {
@@ -166,7 +166,7 @@ function mountTerminal(host: HTMLDivElement, store: WorkspaceStore, tab: Termina
         try {
           new Notification(notice.title, { body: notice.body || undefined });
         } catch {
-          // 忽略系统通知受限场景。
+          // Ignore restricted notification environments.
         }
       }
     }
@@ -209,7 +209,7 @@ function mountTerminal(host: HTMLDivElement, store: WorkspaceStore, tab: Termina
     modifyOtherKeys = typeof params[1] === "number" ? params[1] : 0;
     return true;
   });
-  // DECSET ?2031h/l 与 CSI ?996n 深浅色自动同步协议（仅消费 2031/996，其余参数穿透给 xterm 内置处理）。
+  // DECSET ?2031h/l and CSI ?996n color-scheme sync protocol (consume only 2031/996; pass other params through to xterm).
   term.parser.registerCsiHandler({ prefix: "?", final: "h" }, (params) => {
     if (params.includes(2031)) {
       colorSchemeReport = true;
@@ -246,7 +246,7 @@ function mountTerminal(host: HTMLDivElement, store: WorkspaceStore, tab: Termina
     }
     return true;
   });
-  // OSC 52：经由 Rust 后端直接写入 Windows 剪贴板，绕开 WebView2 非用户手势限制；拒绝 "?" 查询。
+  // OSC 52: write directly to the Windows clipboard via Rust backend, bypassing WebView2 user-gesture restrictions; reject "?" queries.
   term.parser.registerOscHandler(52, (value) => {
     const text = parseOsc52(value);
     if (text !== undefined && current() && !disposed) {
@@ -308,7 +308,7 @@ function mountTerminal(host: HTMLDivElement, store: WorkspaceStore, tab: Termina
     }
     const action = shortcut(event, true);
     if (action) {
-      // 无 xterm 选区时放行 Ctrl+Shift+C，交由下方 Kitty/终端编码透传给 herdr 或 TUI。
+      // Without an xterm selection, pass Ctrl+Shift+C through to Kitty/terminal encoding below for herdr or TUIs.
       if (action !== "copy" || term.hasSelection()) {
         event.preventDefault();
         event.stopPropagation();
@@ -436,7 +436,9 @@ function mountTerminal(host: HTMLDivElement, store: WorkspaceStore, tab: Termina
       earlyExits.set(event.pty_id, event);
     } else if (id === event.pty_id) {
       exited(
-        event.signal != null ? "终端已退出 · 信号 " + event.signal : "终端已退出 · 退出码 " + event.exit_code,
+        event.signal != null
+          ? store.t.terminalExitedSignal(event.signal)
+          : store.t.terminalExitedCode(event.exit_code),
       );
     }
   }
@@ -485,7 +487,7 @@ function mountTerminal(host: HTMLDivElement, store: WorkspaceStore, tab: Termina
     store.changed();
   }
   void start().catch((error) => {
-    if (!disposed && current()) exited("启动失败 · " + String(error));
+    if (!disposed && current()) exited(store.t.launchFailed(String(error)));
   });
   void import("@xterm/addon-webgl")
     .then(({ WebglAddon }) => {
@@ -496,7 +498,7 @@ function mountTerminal(host: HTMLDivElement, store: WorkspaceStore, tab: Termina
       resize();
     })
     .catch(() => {
-      // WebView2 禁用 GPU 时继续使用 xterm 自带的 DOM 渲染器。
+      // Fall back to xterm's built-in DOM renderer when WebView2 disables GPU acceleration.
     });
 
   return {
@@ -587,12 +589,12 @@ function TerminalPane({
           <span>{tab.state.reason}</span>
           <button onClick={() => store.newTerminal(tab.cwd, tab)}>
             <RotateCw />
-            重新启动
+            {store.t.restart}
           </button>
           {tab.remote?.transport === "mosh" && (
-            <button onClick={() => store.newTerminal(tab.cwd, tab, true)}>改用 SSH 重连</button>
+            <button onClick={() => store.newTerminal(tab.cwd, tab, true)}>{store.t.reconnectViaSsh}</button>
           )}
-          <button onClick={() => store.closeTerminal(tab)}>关闭</button>
+          <button onClick={() => store.closeTerminal(tab)}>{store.t.close}</button>
         </div>
       )}
     </div>
@@ -659,7 +661,7 @@ export default function TerminalWorkspace({ store }: { store: WorkspaceStore }) 
   }, [store]);
 
   return (
-    <main className="terminal-workspace" aria-label="WSL 终端">
+    <main className="terminal-workspace" aria-label={store.t.wslTerminal}>
       {activeTab && !store.space.followFocus && activeTab.cwd !== store.root && (
         <div className="cwd-bar">
           <FolderOpen />
@@ -667,20 +669,20 @@ export default function TerminalWorkspace({ store }: { store: WorkspaceStore }) 
             {activeTab.cwd}
           </span>
           <button
-            title="设为当前项目根"
-            aria-label="设为当前项目根"
+            title={store.t.setAsCurrentProjectRoot}
+            aria-label={store.t.setAsCurrentProjectRoot}
             onClick={() => store.run(store.navigate(activeTab.cwd))}
           >
             <FolderRoot />
-            <span>设为当前项目根</span>
+            <span>{store.t.setAsProjectRoot}</span>
           </button>
           <button
-            title="以此目录新建项目 Space"
-            aria-label="以此目录新建项目 Space"
+            title={store.t.newProjectSpaceHere}
+            aria-label={store.t.newProjectSpaceHere}
             onClick={() => store.createSpace(activeTab.cwd, basename(activeTab.cwd), store.space.remote)}
           >
             <FolderPlus />
-            <span>以此目录新建项目 Space</span>
+            <span>{store.t.newProjectSpaceHere}</span>
           </button>
         </div>
       )}
@@ -693,7 +695,7 @@ export default function TerminalWorkspace({ store }: { store: WorkspaceStore }) 
         <div className="empty">
           <button onClick={() => store.newTerminal()}>
             <SquareTerminal />
-            启动终端
+            {store.t.startTerminal}
           </button>
         </div>
       )}

@@ -1,4 +1,4 @@
-"""在 WSL2 内用 uv run --no-project python 运行，验证真实 Windows 管道。"""
+"""Run inside WSL2 via `uv run --no-project python` to verify the real Windows pipe."""
 
 import json
 import os
@@ -35,7 +35,7 @@ def receive(pipe, req_id, expected_kind):
 def main():
     distro = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("WSL_DISTRO_NAME")
     if not distro:
-        raise SystemExit("请通过命令行参数或 WSL_DISTRO_NAME 指定目标 WSL 发行版")
+        raise SystemExit("Specify a target WSL distro via CLI argument or WSL_DISTRO_NAME")
     with subprocess.Popen(
         [SYSTEM32 / "wsl.exe", "-d", distro, "--exec", HELPER],
         cwd=SYSTEM32,

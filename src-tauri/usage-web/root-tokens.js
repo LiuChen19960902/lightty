@@ -1,4 +1,5 @@
 import {
+  LOCAL_TZ_ID,
   escapeHTML,
   formatDateTime,
   formatDayKey,
@@ -11,6 +12,7 @@ import {
   prefersReducedMotion,
   updateSegmentedThumb,
 } from './shared/motion.js';
+import { u } from './shared/i18n.js';
 import { agentLogoHTML } from './shared/agent-icons.js';
 
 const AGENTS = ['codex', 'agy', 'pi', 'qoder', 'kimi'];
@@ -58,30 +60,21 @@ const AGENT_META = {
   },
 };
 
-const SURVIVAL_BUCKETS = [
-  { label: '1 分钟内', col: '<1m', upper: '1 分钟', short: '1m' },
-  { label: '1–3 分钟', col: '1-3m', upper: '3 分钟', short: '3m' },
-  { label: '3–5 分钟', col: '3-5m', upper: '5 分钟', short: '5m' },
-  { label: '5–10 分钟', col: '5-10m', upper: '10 分钟', short: '10m' },
-  { label: '10–30 分钟', col: '10-30', upper: '30 分钟', short: '30m' },
-  { label: '30–60 分钟', col: '30-60', upper: '1 小时', short: '1h' },
-  { label: '1 小时以上', col: '>1h', upper: '1 小时以上', short: '>1h' },
-];
+const RANGE_DAYS = { today: 1, '7d': 7, '30d': 30, all: 0 };
 
-const RANGE_CONFIG = {
-  today: { days: 1, label: '今天', trendTitle: '今日分时趋势' },
-  '7d': { days: 7, label: '近 7 天', trendTitle: '近 7 天用量趋势' },
-  '30d': { days: 30, label: '近 30 天', trendTitle: '近 30 天用量趋势' },
-  all: { days: 0, label: '全部历史', trendTitle: '全周期用量趋势' },
-};
+function getSurvivalBuckets() {
+  return u().rtSurvivalBuckets;
+}
 
-const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+function getRangeInfo(range) {
+  return u().rtRanges[range] || u().rtRanges.today;
+}
 
 const state = {
   data: null,
   loading: false,
   loaded: false,
-  tz: 'local',
+  tz: LOCAL_TZ_ID,
   range: 'today',       // today | 7d | 30d | all
   focusAgent: '',          // '' = all, or 'codex' | 'agy' | 'pi' | 'qoder' | 'kimi'
   selectedModelKey: '',    // 'agent::model' for single-model cache survival detail
@@ -151,7 +144,7 @@ function tzShort(tz) {
 function weekdayForDayKey(dayKey) {
   if (!dayKey || dayKey.length < 10) return '';
   const dt = new Date(`${dayKey}T00:00:00Z`);
-  return Number.isNaN(dt.getTime()) ? '' : WEEKDAYS_ZH[dt.getUTCDay()];
+  return Number.isNaN(dt.getTime()) ? '' : u().weekdaysShort[dt.getUTCDay()];
 }
 
 function shiftDayKey(dayKey, deltaDays) {
@@ -179,7 +172,7 @@ function getDateWindow(data) {
   const currentHour = getHourInTZ(nowSec, state.tz);
 
   if (state.range !== 'all') {
-    const count = RANGE_CONFIG[state.range]?.days || 1;
+    const count = RANGE_DAYS[state.range] || 1;
     const days = [];
     for (let i = count - 1; i >= 0; i -= 1) {
       days.push(shiftDayKey(todayKey, -i));
@@ -366,7 +359,7 @@ function computeDelta(data, windowInfo, scopeUsageTotal) {
   }
   if (prevTotal <= 0) return null;
   const diffPct = ((scopeUsageTotal - prevTotal) / prevTotal) * 100;
-  const label = state.range === 'today' ? '较昨日同时段' : `较前 ${RANGE_CONFIG[state.range].days} 天`;
+  const label = state.range === 'today' ? u().rtDeltaYesterday : u().rtDeltaPrevDays(RANGE_DAYS[state.range]);
   return { diffPct, label, prevTotal };
 }
 
@@ -398,15 +391,16 @@ function renderFocusChip() {
   chip.style.borderColor = meta.ring;
   chip.style.background = meta.soft;
   chip.style.color = meta.color;
-  chip.innerHTML = `${agentLogoHTML(state.focusAgent, 'rt-chip-logo')}<span>聚焦 ${escapeHTML(meta.label)} ×</span>`;
+  chip.innerHTML = `${agentLogoHTML(state.focusAgent, 'rt-chip-logo')}<span>${escapeHTML(u().rtFocusChip(meta.label))}</span>`;
 }
 
 function renderHero(summary, scopedAgents, scopeTotals, delta) {
+  const d = u();
   const focusedMeta = state.focusAgent ? AGENT_META[state.focusAgent] : null;
   byID('rtHeroLabel').textContent = focusedMeta
-    ? `${focusedMeta.label} 周期总量`
-    : '全部本地 Agent 总量';
-  byID('rtHeroPeriod').textContent = `${RANGE_CONFIG[state.range].label} · ${tzShort(state.tz)}`;
+    ? d.rtHeroAgentLabel(focusedMeta.label)
+    : d.rtHeroAllLabel;
+  byID('rtHeroPeriod').textContent = `${getRangeInfo(state.range).label} · ${tzShort(state.tz)}`;
   byID('rtHeroVal').textContent = formatTokens(scopeTotals.usage.totalTokens);
 
   const deltaEl = byID('rtHeroDelta');
@@ -425,7 +419,7 @@ function renderHero(summary, scopedAgents, scopeTotals, delta) {
     deltaEl.hidden = false;
     deltaEl.className = `rt-delta tabular ${delta.diffPct >= 0 ? 'is-up' : 'is-down'}`;
     deltaEl.textContent = deltaText;
-    deltaEl.title = `对照基准：${formatTokens(delta.prevTotal)} tokens`;
+    deltaEl.title = d.rtDeltaBaseline(formatTokens(delta.prevTotal));
   } else {
     deltaEl.hidden = true;
   }
@@ -433,48 +427,48 @@ function renderHero(summary, scopedAgents, scopeTotals, delta) {
   const activeModels = scopedAgents.reduce((n, ag) => n + (ag.modelCount || 0), 0);
   const activeAgentCount = summary.agents.filter((ag) => ag.usage.totalTokens > 0).length;
   const subParts = [
-    `${formatNumber(scopeTotals.calls)} 次调用`,
-    `${activeModels} 个活跃模型`,
+    d.callsCount(formatNumber(scopeTotals.calls)),
+    d.rtSubModels(activeModels),
   ];
   if (!focusedMeta) {
-    subParts.push(`${activeAgentCount} / ${AGENTS.length} Agent 活跃`);
+    subParts.push(d.rtSubAgents(activeAgentCount, AGENTS.length));
   } else {
-    subParts.push(`累计 ${formatNumber(scopedAgents[0]?.sessions || 0)} 会话`);
+    subParts.push(d.rtSubSessions(formatNumber(scopedAgents[0]?.sessions || 0)));
   }
   byID('rtHeroSub').textContent = subParts.join(' · ');
 
   // 4-column structured usage rail (volumes aggregate cleanly; cache hit/cooldown stays per-model)
-  const u = scopeTotals.usage;
+  const uTok = scopeTotals.usage;
   const pIn = scopeTotals.promptInput || 0;
-  const cacheSub = u.cacheWriteTokens > 0
-    ? `写缓存 ${formatTokens(u.cacheWriteTokens)}`
-    : `总提示 ${formatTokens(pIn)}`;
+  const cacheSub = uTok.cacheWriteTokens > 0
+    ? d.rtCacheWriteSub(formatTokens(uTok.cacheWriteTokens))
+    : d.rtPromptSub(formatTokens(pIn));
 
-  const avgOut = scopeTotals.calls > 0 ? Math.round(u.outputTokens / scopeTotals.calls) : 0;
-  const thinkPct = u.outputTokens > 0 && u.thinkingTokens > 0
-    ? Math.round((u.thinkingTokens / u.outputTokens) * 100)
+  const avgOut = scopeTotals.calls > 0 ? Math.round(uTok.outputTokens / scopeTotals.calls) : 0;
+  const thinkPct = uTok.outputTokens > 0 && uTok.thinkingTokens > 0
+    ? Math.round((uTok.thinkingTokens / uTok.outputTokens) * 100)
     : 0;
 
   byID('rtHeroMetrics').innerHTML = `
     <div class="rt-metric-cell">
-      <span class="rt-metric-label">输入 Input</span>
-      <span class="rt-metric-val tabular">${formatTokens(u.inputTokens)}</span>
-      <span class="rt-metric-sub tabular" title="${formatNumber(u.inputTokens)} tokens">${formatNumber(u.inputTokens)}</span>
+      <span class="rt-metric-label">${escapeHTML(d.rtMetricInput)}</span>
+      <span class="rt-metric-val tabular">${formatTokens(uTok.inputTokens)}</span>
+      <span class="rt-metric-sub tabular" title="${formatNumber(uTok.inputTokens)} tokens">${formatNumber(uTok.inputTokens)}</span>
     </div>
     <div class="rt-metric-cell">
-      <span class="rt-metric-label">缓存读 Cache</span>
-      <span class="rt-metric-val tabular">${formatTokens(u.cacheReadTokens)}</span>
-      <span class="rt-metric-sub tabular">${cacheSub}</span>
+      <span class="rt-metric-label">${escapeHTML(d.rtMetricCacheRead)}</span>
+      <span class="rt-metric-val tabular">${formatTokens(uTok.cacheReadTokens)}</span>
+      <span class="rt-metric-sub tabular">${escapeHTML(cacheSub)}</span>
     </div>
     <div class="rt-metric-cell">
-      <span class="rt-metric-label">输出 Output</span>
-      <span class="rt-metric-val tabular">${formatTokens(u.outputTokens)}</span>
-      <span class="rt-metric-sub tabular">${scopeTotals.calls > 0 ? `次均 ${formatTokens(avgOut)}` : '暂无调用'}</span>
+      <span class="rt-metric-label">${escapeHTML(d.rtMetricOutput)}</span>
+      <span class="rt-metric-val tabular">${formatTokens(uTok.outputTokens)}</span>
+      <span class="rt-metric-sub tabular">${escapeHTML(scopeTotals.calls > 0 ? d.rtAvgPerCall(formatTokens(avgOut)) : d.rtNoCalls)}</span>
     </div>
     <div class="rt-metric-cell">
-      <span class="rt-metric-label">思考 Thinking</span>
-      <span class="rt-metric-val tabular">${u.thinkingTokens > 0 ? formatTokens(u.thinkingTokens) : '-'}</span>
-      <span class="rt-metric-sub tabular">${u.thinkingTokens > 0 ? `占输出 ${thinkPct}%` : '当前未记录思考'}</span>
+      <span class="rt-metric-label">${escapeHTML(d.rtMetricThinking)}</span>
+      <span class="rt-metric-val tabular">${uTok.thinkingTokens > 0 ? formatTokens(uTok.thinkingTokens) : '-'}</span>
+      <span class="rt-metric-sub tabular">${escapeHTML(uTok.thinkingTokens > 0 ? d.rtPctOfOutput(thinkPct) : d.rtNotRecorded)}</span>
     </div>
   `;
 
@@ -505,6 +499,7 @@ function renderHero(summary, scopedAgents, scopeTotals, delta) {
 }
 
 function renderAgentCards(summary) {
+  const d = u();
   const grandTotal = summary.totals.usage.totalTokens || 0;
   const html = summary.agents.map((ag) => {
     const meta = AGENT_META[ag.agent];
@@ -526,17 +521,17 @@ function renderAgentCards(summary) {
           <span class="rt-agent-name">${escapeHTML(meta.label)}</span>
           ${ag.agent === 'agy' ? `<span class="rt-agent-subname">${escapeHTML(meta.sub)}</span>` : ''}
         </span>
-        <span class="rt-agent-share tabular">${isSelected ? '已聚焦 · ' : ''}${formatPct(val, grandTotal)}</span>
+        <span class="rt-agent-share tabular">${isSelected ? escapeHTML(d.rtFocusedPrefix) : ''}${formatPct(val, grandTotal)}</span>
       </div>
       <div class="rt-agent-val-row">
         <span class="rt-agent-val tabular">${formatTokens(val)}</span>
-        <span class="rt-agent-calls tabular">${formatNumber(ag.calls)} 次</span>
+        <span class="rt-agent-calls tabular">${escapeHTML(d.callsCount(formatNumber(ag.calls)))}</span>
       </div>
       <div class="rt-agent-stats tabular">
-        <span class="rt-agent-stat"><span>输出</span><span class="rt-agent-stat-val">${formatTokens(ag.usage.outputTokens)}</span></span>
-        <span class="rt-agent-stat"><span>缓存读</span><span class="rt-agent-stat-val">${formatTokens(ag.usage.cacheReadTokens)}</span></span>
-        <span class="rt-agent-stat"><span>输入</span><span class="rt-agent-stat-val">${formatTokens(ag.usage.inputTokens)}</span></span>
-        <span class="rt-agent-stat"><span>活跃模型</span><span class="rt-agent-stat-val">${ag.modelCount > 0 ? `${ag.modelCount} 个` : '-'}</span></span>
+        <span class="rt-agent-stat"><span>${escapeHTML(d.rtCardOutput)}</span><span class="rt-agent-stat-val">${formatTokens(ag.usage.outputTokens)}</span></span>
+        <span class="rt-agent-stat"><span>${escapeHTML(d.rtCardCache)}</span><span class="rt-agent-stat-val">${formatTokens(ag.usage.cacheReadTokens)}</span></span>
+        <span class="rt-agent-stat"><span>${escapeHTML(d.rtCardInput)}</span><span class="rt-agent-stat-val">${formatTokens(ag.usage.inputTokens)}</span></span>
+        <span class="rt-agent-stat"><span>${escapeHTML(d.rtCardModels)}</span><span class="rt-agent-stat-val">${ag.modelCount > 0 ? `${ag.modelCount}` : '-'}</span></span>
       </div>
     </button>`;
   }).join('');
@@ -592,7 +587,7 @@ function buildChartBuckets(points, windowInfo) {
           key: wk,
           label: wk.slice(5),
           shortLabel: wk.slice(5),
-          title: `${wk.slice(5)} ~ ${wkEnd.slice(5)}（周汇总）`,
+          title: u().rtWeeklyTitle(wk.slice(5), wkEnd.slice(5)),
           total: 0,
           calls: 0,
           usage: emptyUsage(),
@@ -656,7 +651,8 @@ function renderTrend(points, windowInfo) {
   const svg = byID('rootUsageChart');
   const stage = byID('rtTrendWrap');
 
-  const cfg = RANGE_CONFIG[state.range];
+  const dict = u();
+  const cfg = getRangeInfo(state.range);
   titleEl.textContent = cfg.trendTitle;
 
   let peakBucket = null;
@@ -669,12 +665,12 @@ function renderTrend(points, windowInfo) {
   }
 
   const maxRaw = peakBucket?.total || 0;
-  const slotUnit = granularity === 'hour' ? '小时' : granularity === 'week' ? '周' : '天';
+  const slotUnit = dict.rtSlotUnits[granularity] || dict.rtSlotUnits.day;
   if (maxRaw > 0) {
     const avg = activeSlots > 0 ? sumTotal / activeSlots : 0;
-    subEl.textContent = `${tzLabel(state.tz)} · 峰值 ${peakBucket.label} (${formatTokens(maxRaw)}) · 活跃${slotUnit}均 ${formatTokens(avg)}`;
+    subEl.textContent = dict.rtTrendSubPeak(tzLabel(state.tz), peakBucket.label, formatTokens(maxRaw), slotUnit, formatTokens(avg));
   } else {
-    subEl.textContent = `${tzLabel(state.tz)} · 所选范围暂无 Token 记录`;
+    subEl.textContent = dict.rtTrendSubEmpty(tzLabel(state.tz));
   }
 
   const rect = stage.getBoundingClientRect();
@@ -814,11 +810,12 @@ function renderChartFooter() {
     </button>`;
   }).join('');
 
+  const d = u();
   byID('rtChartHint').textContent = state.chartMode === 'bar'
-    ? '按 Agent 堆叠 · 悬停查看分项'
+    ? d.rtChartHintBar
     : state.focusAgent
-      ? '单 Agent 趋势曲线 · 悬停查看分项'
-      : '深色为总计，彩色为各 Agent 趋势';
+      ? d.rtChartHintLineFocus
+      : d.rtChartHintLineAll;
 }
 
 function updateChartHover(clientX) {
@@ -879,6 +876,7 @@ function updateChartHover(clientX) {
     .filter((item) => item.val > 0)
     .sort((a, b2) => b2.val - a.val);
 
+  const d = u();
   const rowsHTML = rows.length
     ? rows.map(({ ag, val }) => {
         const meta = AGENT_META[ag];
@@ -887,10 +885,10 @@ function updateChartHover(clientX) {
           <span class="rt-tt-val tabular">${formatTokens(val)} <span class="rt-tt-pct">${formatPct(val, b.total)}</span></span>
         </div>`;
       }).join('')
-    : `<div class="rt-tt-row" style="opacity:0.6">该时段无 Token 记录</div>`;
+    : `<div class="rt-tt-row" style="opacity:0.6">${escapeHTML(d.rtTtEmpty)}</div>`;
 
   const footHTML = b.total > 0
-    ? `<div class="rt-tt-foot tabular">${formatNumber(b.calls)} 次调用 · 输出 ${formatTokens(b.usage.outputTokens)} · 缓存读 ${formatTokens(b.usage.cacheReadTokens)}</div>`
+    ? `<div class="rt-tt-foot tabular">${escapeHTML(d.rtTtFoot(formatNumber(b.calls), formatTokens(b.usage.outputTokens), formatTokens(b.usage.cacheReadTokens)))}</div>`
     : '';
 
   tooltip.innerHTML = `
@@ -927,7 +925,8 @@ function survivalTone(rate) {
 }
 
 function inferCooldownSummary(surv) {
-  const buckets = SURVIVAL_BUCKETS.map((b, i) => {
+  const d = u();
+  const buckets = getSurvivalBuckets().map((b, i) => {
     const h = surv?.hits?.[i] || 0;
     const m = surv?.misses?.[i] || 0;
     const tot = h + m;
@@ -937,9 +936,9 @@ function inferCooldownSummary(surv) {
   if (totalSamples < 3) {
     return {
       tone: 'muted',
-      headline: '同会话样本不足，暂无法推断冷却窗口',
-      detail: '可切换「全量历史」查看该模型的长期保活曲线',
-      badge: '样本不足',
+      headline: d.rtLowSampleHeadline,
+      detail: d.rtLowSampleDetail,
+      badge: d.rtLowSampleBadge,
       badgeTone: 'muted',
     };
   }
@@ -949,9 +948,9 @@ function inferCooldownSummary(surv) {
     const pct = Math.round(buckets[0].rate * 100);
     return {
       tone: 'bad',
-      headline: `短间隔即不稳定（1 分钟内保活仅 ${pct}%）`,
-      detail: '疑似上游缓存不稳定或前缀频繁变动，并非超时冷却',
-      badge: '短间隔不稳定',
+      headline: d.rtShortUnstableHeadline(pct),
+      detail: d.rtShortUnstableDetail,
+      badge: d.rtShortUnstableBadge,
       badgeTone: 'bad',
     };
   }
@@ -983,17 +982,17 @@ function inferCooldownSummary(surv) {
       const prePct = preTotal > 0 ? ((preHits / preTotal) * 100).toFixed(1).replace(/\.0$/, '') : '0';
       return {
         tone: lastHealthyIdx >= 2 ? 'good' : 'warn',
-        headline: `实测稳定保活约 ${healthy.upper}`,
-        detail: `${healthy.upper}内保活 ${prePct}%，${cliff.label}降至 ${cliffPct}%`,
-        badge: `保活 ~${healthy.short}`,
+        headline: d.rtHealthyHeadline(healthy.upper),
+        detail: d.rtHealthyDetail(prePct, healthy.upper, cliffPct, cliff.label),
+        badge: `TTL ~${healthy.short}`,
         badgeTone: lastHealthyIdx >= 2 ? 'good' : 'warn',
       };
     }
     return {
       tone: 'warn',
-      headline: `${cliff.label}开始明显衰减（保活 ${cliffPct}%）`,
-      detail: `${cliff.label}内 ${cliff.hits}/${cliff.total} 次命中`,
-      badge: `${cliff.short}衰减`,
+      headline: d.rtDecayHeadline(cliff.label, cliffPct),
+      detail: d.rtDecayDetail(cliff.hits, cliff.total, cliff.label),
+      badge: d.rtDecayBadge(cliff.short),
       badgeTone: 'warn',
     };
   }
@@ -1010,9 +1009,9 @@ function inferCooldownSummary(surv) {
     const pct = Math.round(buckets[6].rate * 100);
     return {
       tone: 'good',
-      headline: `长时软缓存（1 小时以上仍有 ${pct}% 存活）`,
-      detail: `1 小时以上样本 ${buckets[6].hits}/${buckets[6].total} 次仍命中缓存`,
-      badge: '保活 >1h',
+      headline: d.rtLongLivedHeadline(pct),
+      detail: d.rtLongLivedDetail(buckets[6].hits, buckets[6].total),
+      badge: 'TTL >1h',
       badgeTone: 'good',
     };
   }
@@ -1021,18 +1020,18 @@ function inferCooldownSummary(surv) {
     const pct = Math.round(b.rate * 100);
     return {
       tone: 'good',
-      headline: `实测至少保活至 ${b.upper}`,
-      detail: `${b.label}仍保持 ${pct}%（更长间隔暂无足够样本）`,
-      badge: `≥${b.short}保活`,
+      headline: d.rtMinSurvHeadline(b.upper),
+      detail: d.rtMinSurvDetail(pct, b.label),
+      badge: `TTL ≥${b.short}`,
       badgeTone: 'good',
     };
   }
 
   return {
     tone: 'muted',
-    headline: '高间隔样本较少，暂未观测到明显衰减点',
-    detail: `累计 ${formatNumber(totalSamples)} 次同会话采样`,
-    badge: '样本较少',
+    headline: d.rtSparseHeadline,
+    detail: d.rtSparseDetail(formatNumber(totalSamples)),
+    badge: d.rtSparseBadge,
     badgeTone: 'muted',
   };
 }
@@ -1041,7 +1040,7 @@ function resolveCacheModelList(scopedAgents, allSurvivalMap) {
   const list = [];
   for (const ag of scopedAgents) {
     for (const m of ag.models || []) {
-      if (m.calls <= 0) continue;
+      if (m.calls <= 0 || !m.model || m.model === 'unknown') continue;
       const key = `${m.agent}::${m.model}`;
       const allSurv = allSurvivalMap.get(key) || emptySurvival();
       const allSamples = allSurv.totalHits + allSurv.totalMisses;
@@ -1049,9 +1048,6 @@ function resolveCacheModelList(scopedAgents, allSurvivalMap) {
     }
   }
   list.sort((a, b) => {
-    const aKnown = a.model !== 'unknown' ? 1 : 0;
-    const bKnown = b.model !== 'unknown' ? 1 : 0;
-    if (aKnown !== bKnown) return bKnown - aKnown;
     if (a.usage.totalTokens !== b.usage.totalTokens) return b.usage.totalTokens - a.usage.totalTokens;
     return b.allSamples - a.allSamples;
   });
@@ -1078,6 +1074,8 @@ function heatmapCellClass(rate) {
 }
 
 function renderCachePanel(scopedAgents, allSurvivalMap, periodSurvivalMap) {
+  const d = u();
+  const survivalBuckets = getSurvivalBuckets();
   const titleEl = byID('rtCacheTitle');
   const subEl = byID('rtCacheSub');
   const bodyEl = byID('rtCacheBody');
@@ -1088,12 +1086,12 @@ function renderCachePanel(scopedAgents, allSurvivalMap, periodSurvivalMap) {
 
   if (!candidates.length) {
     state.selectedModelKey = '';
-    if (titleEl) titleEl.textContent = '模型缓存冷却';
-    subEl.textContent = '所选周期暂无模型调用，无法分析缓存保活率';
+    if (titleEl) titleEl.textContent = d.rtCacheTitleDefault;
+    subEl.textContent = d.rtCacheEmptySub;
     bodyEl.innerHTML = `
       <div class="rt-cache-empty">
-        <div class="rt-cache-empty-title">本周期暂无模型记录</div>
-        <div class="rt-cache-empty-sub">切换更长统计周期可查看各模型的缓存冷却矩阵</div>
+        <div class="rt-cache-empty-title">${escapeHTML(d.rtCacheEmptyTitle)}</div>
+        <div class="rt-cache-empty-sub">${escapeHTML(d.rtCacheEmptyHint)}</div>
       </div>
     `;
     return;
@@ -1106,33 +1104,34 @@ function renderCachePanel(scopedAgents, allSurvivalMap, periodSurvivalMap) {
   }
 
   const survMap = state.survivalScope === 'period' ? periodSurvivalMap : allSurvivalMap;
-  const scopeLabel = state.survivalScope === 'period' ? RANGE_CONFIG[state.range].label : '全量历史';
+  const scopeLabel = state.survivalScope === 'period' ? getRangeInfo(state.range).label : d.rtScopeAll;
 
   // ---- Mode 1: Matrix Overview Heatmap (all active models side-by-side) ----
   if (state.cacheViewMode === 'matrix') {
-    if (titleEl) titleEl.textContent = '模型缓存冷却全览';
-    subEl.textContent = `共 ${candidates.length} 个活跃模型 · 按${scopeLabel}同会话保活率 · 点击任意行看详图`;
+    if (titleEl) titleEl.textContent = d.rtCacheTitleMatrix;
+    subEl.textContent = d.rtMatrixSub(candidates.length, scopeLabel);
 
-    const headCols = SURVIVAL_BUCKETS.map((b) => `<span class="rt-hm-th tabular" title="${b.label}">${b.col}</span>`).join('');
+    const headCols = survivalBuckets.map((b) => `<span class="rt-hm-th tabular" title="${escapeHTML(b.label)}">${b.col}</span>`).join('');
     const matrixRows = candidates.slice(0, 30).map((c) => {
       const agMeta = AGENT_META[c.agent] || AGENT_META.codex;
       const s = survMap.get(c.key) || emptySurvival();
       const shortWarn = s.hits[0] + s.misses[0] >= 5 && s.hits[0] / (s.hits[0] + s.misses[0]) < 0.7;
+      const modelTitle = `${agMeta.label} · ${c.model}`;
 
-      const cells = SURVIVAL_BUCKETS.map((b, idx) => {
+      const cells = survivalBuckets.map((b, idx) => {
         const h = s.hits[idx] || 0;
         const m = s.misses[idx] || 0;
         const tot = h + m;
         if (tot === 0) {
-          return `<span class="rt-hm-cell is-empty tabular" title="${escapeHTML(agMeta.label + ' · ' + c.model)} · ${b.label}：无样本">-</span>`;
+          return `<span class="rt-hm-cell is-empty tabular" title="${escapeHTML(d.rtMatrixNoSamples(modelTitle, b.label))}">-</span>`;
         }
         const rate = h / tot;
         const pct = Math.round(rate * 100);
         const cls = heatmapCellClass(rate);
-        return `<span class="rt-hm-cell ${cls} tabular" title="${escapeHTML(agMeta.label + ' · ' + c.model)} · ${b.label}：保活 ${(rate * 100).toFixed(1)}%（${formatNumber(h)}/${formatNumber(tot)}）">${pct}%</span>`;
+        return `<span class="rt-hm-cell ${cls} tabular" title="${escapeHTML(d.rtMatrixCellTitle(modelTitle, b.label, (rate * 100).toFixed(1), formatNumber(h), formatNumber(tot)))}">${pct}%</span>`;
       }).join('');
 
-      return `<button type="button" class="rt-hm-row${shortWarn ? ' is-alert' : ''}" data-drill-model="${escapeHTML(c.key)}" title="点击查看 ${escapeHTML(agMeta.label + ' · ' + c.model)} 详细保活曲线">
+      return `<button type="button" class="rt-hm-row${shortWarn ? ' is-alert' : ''}" data-drill-model="${escapeHTML(c.key)}" title="${escapeHTML(d.rtMatrixRowTitle(modelTitle))}">
         <span class="rt-hm-model">
           ${agentLogoHTML(c.agent, 'rt-hm-logo')}
           <span class="rt-hm-name">${escapeHTML(c.model)}</span>
@@ -1144,62 +1143,62 @@ function renderCachePanel(scopedAgents, allSurvivalMap, periodSurvivalMap) {
     bodyEl.innerHTML = `
       <div class="rt-hm-wrap">
         <div class="rt-hm-head">
-          <span class="rt-hm-th-model">模型</span>
+          <span class="rt-hm-th-model">${escapeHTML(d.rtThModel)}</span>
           ${headCols}
         </div>
         <div class="rt-hm-rows">${matrixRows}</div>
       </div>
       <div class="rt-hm-foot">
         <div class="rt-hm-legend">
-          <span class="rt-hm-leg"><span class="rt-hm-swatch is-best"></span>≥80% 稳定</span>
-          <span class="rt-hm-leg"><span class="rt-hm-swatch is-warn"></span>40–79% 衰减</span>
-          <span class="rt-hm-leg"><span class="rt-hm-swatch is-bad"></span>&lt;40% 已冷</span>
-          <span class="rt-hm-leg"><span class="rt-hm-swatch is-empty"></span>无样本</span>
+          <span class="rt-hm-leg"><span class="rt-hm-swatch is-best"></span>${escapeHTML(d.rtLegStable)}</span>
+          <span class="rt-hm-leg"><span class="rt-hm-swatch is-warn"></span>${escapeHTML(d.rtLegDecay)}</span>
+          <span class="rt-hm-leg"><span class="rt-hm-swatch is-bad"></span>${escapeHTML(d.rtLegCold)}</span>
+          <span class="rt-hm-leg"><span class="rt-hm-swatch is-empty"></span>${escapeHTML(d.rtLegNoData)}</span>
         </div>
-        <span class="rt-hm-tip">点击任意行下钻单模型详图</span>
+        <span class="rt-hm-tip">${escapeHTML(d.rtMatrixTip)}</span>
       </div>
     `;
     return;
   }
 
   // ---- Mode 2: Single-Model Survival Detail ----
-  if (titleEl) titleEl.textContent = '单模型缓存冷却';
+  if (titleEl) titleEl.textContent = d.rtCacheTitleDetail;
   const agMeta = AGENT_META[active.agent] || AGENT_META.codex;
   const activeSurv = survMap.get(active.key) || emptySurvival();
   const totalSamples = activeSurv.totalHits + activeSurv.totalMisses;
   const insight = inferCooldownSummary(activeSurv);
 
-  subEl.textContent = `${agMeta.label} · ${active.model} · ${scopeLabel}同会话采样 ${formatNumber(totalSamples)} 次`;
+  subEl.textContent = d.rtDetailSub(agMeta.label, active.model, scopeLabel, formatNumber(totalSamples));
 
   const optionsHTML = candidates.map((c) => {
     const agLabel = AGENT_META[c.agent]?.label || c.agent;
     const hr = c.promptInput > 0 ? formatPct(c.usage.cacheReadTokens, c.promptInput) : '-';
     const prefix = state.focusAgent ? '' : `${agLabel} · `;
-    return `<option value="${escapeHTML(c.key)}"${c.key === active.key ? ' selected' : ''}>${escapeHTML(prefix + c.model)}（命中 ${hr}）</option>`;
+    return `<option value="${escapeHTML(c.key)}"${c.key === active.key ? ' selected' : ''}>${escapeHTML(prefix + c.model)} ${escapeHTML(d.rtOptionHit(hr))}</option>`;
   }).join('');
 
-  const rowsHTML = SURVIVAL_BUCKETS.map((b, idx) => {
+  const rowsHTML = survivalBuckets.map((b, idx) => {
     const h = activeSurv.hits[idx] || 0;
     const m = activeSurv.misses[idx] || 0;
     const tot = h + m;
     if (tot === 0) {
       return `<div class="rt-surv-row is-empty">
-        <span class="rt-surv-label">${b.label}</span>
+        <span class="rt-surv-label">${escapeHTML(b.label)}</span>
         <div class="rt-surv-track"><div class="rt-surv-fill" style="width:0%"></div></div>
         <span class="rt-surv-pct tabular">-</span>
-        <span class="rt-surv-frac tabular">无样本</span>
+        <span class="rt-surv-frac tabular">${escapeHTML(d.rtNoData)}</span>
       </div>`;
     }
     const rate = h / tot;
     const pct = Math.round(rate * 100);
     const tone = survivalTone(rate);
     const fillW = pct > 0 ? Math.max(2, pct) : 0;
-    return `<div class="rt-surv-row is-${tone}" title="${b.label}：命中 ${formatNumber(h)} 次 / 失效 ${formatNumber(m)} 次（保活率 ${(rate * 100).toFixed(1)}%）">
-      <span class="rt-surv-label">${b.label}</span>
+    return `<div class="rt-surv-row is-${tone}" title="${escapeHTML(d.rtSurvRowTitle(b.label, formatNumber(h), formatNumber(m), (rate * 100).toFixed(1)))}">
+      <span class="rt-surv-label">${escapeHTML(b.label)}</span>
       <div class="rt-surv-track">
         ${pct > 0
           ? `<div class="rt-surv-fill is-${tone}" style="width:${fillW}%"></div>`
-          : `<div class="rt-surv-zero-cap" title="0% 保活"></div>`}
+          : `<div class="rt-surv-zero-cap" title="${escapeHTML(d.rtZeroSurvival)}"></div>`}
       </div>
       <span class="rt-surv-pct tabular is-${tone}">${pct}%</span>
       <span class="rt-surv-frac tabular">${formatNumber(h)}/${formatNumber(tot)}</span>
@@ -1209,18 +1208,18 @@ function renderCachePanel(scopedAgents, allSurvivalMap, periodSurvivalMap) {
   const pIn = active.promptInput || 0;
   const hitRateStr = pIn > 0 ? formatPct(active.usage.cacheReadTokens, pIn) : '-';
   const excludedParts = [];
-  if (activeSurv.compMisses > 0) excludedParts.push(`上下文压缩 ${formatNumber(activeSurv.compMisses)} 次`);
-  if (activeSurv.switchMisses > 0) excludedParts.push(`切换模型 ${formatNumber(activeSurv.switchMisses)} 次`);
+  if (activeSurv.compMisses > 0) excludedParts.push(d.rtCompactionCount(formatNumber(activeSurv.compMisses)));
+  if (activeSurv.switchMisses > 0) excludedParts.push(d.rtSwitchCount(formatNumber(activeSurv.switchMisses)));
   const excludedText = excludedParts.length
-    ? `已自动排除：${excludedParts.join(' · ')}`
-    : '已自动排除切换模型与上下文压缩';
+    ? d.rtExcludedPrefix(excludedParts.join(' · '))
+    : d.rtExcludedDefault;
 
   bodyEl.innerHTML = `
     <div class="rt-detail-bar">
-      <button type="button" class="rt-back-btn" data-back-matrix>← 返回全览</button>
+      <button type="button" class="rt-back-btn" data-back-matrix>${escapeHTML(d.rtBackMatrix)}</button>
       <div class="rt-model-picker">
         <span class="rt-picker-logo">${agentLogoHTML(active.agent, 'rt-picker-logo-inner')}</span>
-        <select id="rtCacheModelSelect" class="rt-model-select tabular" aria-label="切换查看的模型">${optionsHTML}</select>
+        <select id="rtCacheModelSelect" class="rt-model-select tabular" aria-label="${escapeHTML(d.rtSelectModelAria)}">${optionsHTML}</select>
       </div>
     </div>
 
@@ -1234,8 +1233,8 @@ function renderCachePanel(scopedAgents, allSurvivalMap, periodSurvivalMap) {
     <div class="rt-surv-rows">${rowsHTML}</div>
 
     <div class="rt-surv-foot tabular">
-      <span>本周期命中率 <strong>${hitRateStr}</strong>（读 ${formatTokens(active.usage.cacheReadTokens)}）</span>
-      <span class="rt-surv-excl">${excludedText}</span>
+      <span>${d.rtPeriodHitRate(hitRateStr, formatTokens(active.usage.cacheReadTokens))}</span>
+      <span class="rt-surv-excl">${escapeHTML(excludedText)}</span>
     </div>
   `;
 }
@@ -1250,6 +1249,7 @@ function renderAgentModelsPanel(scopedAgents, allSurvivalMap) {
     return;
   }
 
+  const d = u();
   const ag = scopedAgents[0];
   const meta = AGENT_META[state.focusAgent];
   panel.hidden = false;
@@ -1258,7 +1258,7 @@ function renderAgentModelsPanel(scopedAgents, allSurvivalMap) {
   const subEl = byID('rtAgentModelSub');
   const bodyEl = byID('rtAgentModelBody');
 
-  titleEl.innerHTML = `${agentLogoHTML(state.focusAgent, 'rt-panel-logo')}<span>${escapeHTML(meta.label)} 模型使用情况</span>`;
+  titleEl.innerHTML = `${agentLogoHTML(state.focusAgent, 'rt-panel-logo')}<span>${escapeHTML(d.rtAgentModelsTitle(meta.label))}</span>`;
 
   const models = [...(ag?.models || [])];
   const metricOf = (m) => {
@@ -1269,14 +1269,14 @@ function renderAgentModelsPanel(scopedAgents, allSurvivalMap) {
   models.sort((a, b) => metricOf(b) - metricOf(a) || b.usage.totalTokens - a.usage.totalTokens);
 
   const sortLabel = state.agentModelSort === 'calls'
-    ? '按调用次数排序'
+    ? d.rtSortByCalls
     : state.agentModelSort === 'misses'
-      ? '按冷却失效排序'
-      : '按 Token 总量排序';
-  subEl.textContent = `${RANGE_CONFIG[state.range].label} · 共 ${models.length} 个模型 · ${sortLabel} · 点击任意模型可联动查看上方冷却曲线`;
+      ? d.rtSortByMisses
+      : d.rtSortByTotal;
+  subEl.textContent = d.rtAgentModelsSub(getRangeInfo(state.range).label, models.length, sortLabel);
 
   if (!models.length) {
-    bodyEl.innerHTML = `<div class="rt-am-empty">${escapeHTML(meta.label)} 在当前统计周期内暂无模型调用记录</div>`;
+    bodyEl.innerHTML = `<div class="rt-am-empty">${escapeHTML(d.rtAgentModelsEmpty(meta.label))}</div>`;
     return;
   }
 
@@ -1288,10 +1288,10 @@ function renderAgentModelsPanel(scopedAgents, allSurvivalMap) {
     const barRatio = val > 0 ? Math.max(0.025, val / topMetric) : 0;
     const hitRate = m.promptInput > 0 ? formatPct(m.usage.cacheReadTokens, m.promptInput) : '-';
     const thinkPct = m.usage.outputTokens > 0 && m.usage.thinkingTokens > 0
-      ? ` · 思考 ${Math.round((m.usage.thinkingTokens / m.usage.outputTokens) * 100)}%`
+      ? d.rtAmThinking(Math.round((m.usage.thinkingTokens / m.usage.outputTokens) * 100))
       : '';
     const cacheWrite = m.usage.cacheWriteTokens > 0
-      ? ` · 写 ${formatTokens(m.usage.cacheWriteTokens)}`
+      ? d.rtAmWrite(formatTokens(m.usage.cacheWriteTokens))
       : '';
 
     const mKey = `${m.agent}::${m.model}`;
@@ -1299,11 +1299,11 @@ function renderAgentModelsPanel(scopedAgents, allSurvivalMap) {
     const histInsight = inferCooldownSummary(allSurvivalMap.get(mKey) || emptySurvival());
 
     const subTags = [];
-    if (m.cooldownMisses > 0) subTags.push(`<span class="rt-am-tag is-cool">冷却失效 ${formatNumber(m.cooldownMisses)}</span>`);
-    if (m.compMisses > 0) subTags.push(`<span class="rt-am-tag is-comp">压缩 ${formatNumber(m.compMisses)}</span>`);
-    if (m.switchMisses > 0) subTags.push(`<span class="rt-am-tag is-sw">切模型 ${formatNumber(m.switchMisses)}</span>`);
+    if (m.cooldownMisses > 0) subTags.push(`<span class="rt-am-tag is-cool">${escapeHTML(d.rtAmCoolTag(formatNumber(m.cooldownMisses)))}</span>`);
+    if (m.compMisses > 0) subTags.push(`<span class="rt-am-tag is-comp">${escapeHTML(d.rtAmCompTag(formatNumber(m.compMisses)))}</span>`);
+    if (m.switchMisses > 0) subTags.push(`<span class="rt-am-tag is-sw">${escapeHTML(d.rtAmSwTag(formatNumber(m.switchMisses)))}</span>`);
 
-    return `<div class="rt-am-row${isPicked ? ' is-picked' : ''}" data-model-key="${escapeHTML(mKey)}" title="点击在上方查看该模型的缓存冷却曲线">
+    return `<div class="rt-am-row${isPicked ? ' is-picked' : ''}" data-model-key="${escapeHTML(mKey)}" title="${escapeHTML(d.rtAmRowTitle)}">
       <div class="rt-am-col-model">
         <div class="rt-am-name-line">
           <span class="rt-am-rank tabular">${idx + 1}</span>
@@ -1316,33 +1316,33 @@ function renderAgentModelsPanel(scopedAgents, allSurvivalMap) {
 
       <div class="rt-am-col-num tabular">
         <div class="rt-am-val">${formatTokens(m.usage.totalTokens)}</div>
-        <div class="rt-am-sub">占 ${formatPct(m.usage.totalTokens, agTotal)} · ${formatNumber(m.calls)} 次</div>
+        <div class="rt-am-sub">${escapeHTML(d.rtAmSub(formatPct(m.usage.totalTokens, agTotal), formatNumber(m.calls)))}</div>
       </div>
 
       <div class="rt-am-col-io tabular">
-        <div class="rt-am-val-sm">入 ${formatTokens(m.usage.inputTokens)} · 出 ${formatTokens(m.usage.outputTokens)}</div>
-        <div class="rt-am-sub">总提示 ${formatTokens(m.promptInput)}${thinkPct}</div>
+        <div class="rt-am-val-sm">${escapeHTML(d.rtAmInOut(formatTokens(m.usage.inputTokens), formatTokens(m.usage.outputTokens)))}</div>
+        <div class="rt-am-sub">${escapeHTML(d.rtAmPrompt(formatTokens(m.promptInput), thinkPct))}</div>
       </div>
 
       <div class="rt-am-col-cache tabular">
-        <div class="rt-am-val-sm${m.promptInput > 0 ? ' is-hit' : ''}">命中 ${hitRate}</div>
-        <div class="rt-am-sub">读 ${formatTokens(m.usage.cacheReadTokens)}${cacheWrite}</div>
+        <div class="rt-am-val-sm${m.promptInput > 0 ? ' is-hit' : ''}">${escapeHTML(d.rtAmHit(hitRate))}</div>
+        <div class="rt-am-sub">${escapeHTML(d.rtAmRead(formatTokens(m.usage.cacheReadTokens), cacheWrite))}</div>
       </div>
 
       <div class="rt-am-col-miss tabular">
         <span class="rt-am-ttl is-${histInsight.badgeTone}">${escapeHTML(histInsight.badge)}</span>
-        ${subTags.length ? `<span class="rt-am-tags">${subTags.join('')}</span>` : '<span class="rt-am-miss-zero">本周期无失效</span>'}
+        ${subTags.length ? `<span class="rt-am-tags">${subTags.join('')}</span>` : `<span class="rt-am-miss-zero">${escapeHTML(d.rtAmNoMisses)}</span>`}
       </div>
     </div>`;
   }).join('');
 
   bodyEl.innerHTML = `
     <div class="rt-am-head">
-      <span>模型</span>
-      <span>用量与调用</span>
-      <span>输入 / 输出</span>
-      <span>缓存命中</span>
-      <span>实测保活与本周期失效</span>
+      <span>${escapeHTML(d.rtThModel)}</span>
+      <span>${escapeHTML(d.rtAmHeadTokens)}</span>
+      <span>${escapeHTML(d.rtAmHeadIO)}</span>
+      <span>${escapeHTML(d.rtAmHeadCache)}</span>
+      <span>${escapeHTML(d.rtAmHeadSurv)}</span>
     </div>
     <div class="rt-am-rows">${rowsHTML}</div>
   `;
@@ -1385,15 +1385,16 @@ function render(data) {
 
   const delta = computeDelta(data, windowInfo, scopeTotals.usage.totalTokens);
 
-  byID('rootUpdated').textContent = `更新于 ${formatDateTime(data.generatedAtUnix, state.tz, true)} · 扫描 ${formatNumber(data.scanDurationMs)} ms`;
+  const d = u();
+  byID('rootUpdated').textContent = d.rtUpdated(formatDateTime(data.generatedAtUnix, state.tz, true), formatNumber(data.scanDurationMs));
   byID('rtTzTag').textContent = tzLabel(state.tz);
-  byID('rootSource').textContent = data.dataSourceInfo || 'Local agent logs only';
+  byID('rootSource').textContent = d.rtPopFootDefault;
 
   const warnEl = byID('rootWarnings');
   const warnings = data.warnings || [];
   if (warnings.length) {
     warnEl.hidden = false;
-    warnEl.textContent = `部分文件警告：${warnings.slice(0, 3).join('；')}`;
+    warnEl.textContent = d.rtWarnings(warnings.slice(0, 3).join('; '));
   } else {
     warnEl.hidden = true;
     warnEl.textContent = '';
@@ -1413,9 +1414,10 @@ async function load(force = false) {
   if (state.loading) return state.data;
   state.loading = true;
   const loadEl = byID('rootLoading');
+  const d = u();
   loadEl.hidden = false;
   loadEl.className = 'rt-status-bar is-loading tabular';
-  loadEl.textContent = force ? '正在增量扫描本地 Agent 日志…' : '正在加载多 Agent Token 数据…';
+  loadEl.textContent = force ? d.rtScanning : d.rtLoading;
   try {
     const data = await call(force ? 'Refresh' : 'GetSummary', force);
     state.loaded = true;
@@ -1426,7 +1428,7 @@ async function load(force = false) {
   } catch (error) {
     loadEl.hidden = false;
     loadEl.className = 'rt-status-bar is-error tabular';
-    loadEl.textContent = 'Token 数据加载失败：' + String(error?.message || error);
+    loadEl.textContent = u().rtLoadFailed(String(error?.message || error));
     throw error;
   } finally {
     state.loading = false;
@@ -1444,7 +1446,7 @@ function toggleFocusAgent(agent) {
 
 byID('rootRangeSwitch')?.addEventListener('click', (event) => {
   const button = event.target.closest('[data-range]');
-  if (!button || !RANGE_CONFIG[button.dataset.range]) return;
+  if (!button || !(button.dataset.range in RANGE_DAYS)) return;
   state.range = button.dataset.range;
   byID('rootRangeSwitch').querySelectorAll('[data-range]').forEach((item) => {
     const active = item.dataset.range === state.range;
@@ -1598,14 +1600,25 @@ window.addEventListener('resize', handleResize);
 
 export const RootTokenView = {
   activate(tz) {
-    state.tz = tz || 'local';
+    state.tz = tz || LOCAL_TZ_ID;
     requestAnimationFrame(() => syncAllThumbs(true));
     if (state.loaded) render(state.data);
     return load(false).catch(() => {});
   },
   setTimezone(tz) {
-    state.tz = tz || 'local';
+    state.tz = tz || LOCAL_TZ_ID;
     if (state.loaded) render(state.data);
+  },
+  setLang() {
+    if (state.loaded) {
+      render(state.data);
+    } else {
+      const trendTitle = byID('rtTrendTitle');
+      if (trendTitle) trendTitle.textContent = getRangeInfo(state.range).trendTitle;
+      const heroPeriod = byID('rtHeroPeriod');
+      if (heroPeriod) heroPeriod.textContent = `${getRangeInfo(state.range).label} · ${tzShort(state.tz)}`;
+      requestAnimationFrame(() => syncAllThumbs(true));
+    }
   },
   refresh() {
     return load(true);

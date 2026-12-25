@@ -99,7 +99,7 @@ export function FileIcon({ path }: { path: string }) {
   const name = basename(path).toLowerCase();
   const ext = extension(path);
 
-  // 特殊文件名优先匹配
+  // Match special filenames first
   if (name === "cargo.toml" || name === "cargo.lock") {
     return (
       <svg className="ft-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -158,7 +158,7 @@ export function FileIcon({ path }: { path: string }) {
     );
   }
 
-  // 语言与常见文件类型
+  // Languages and common file types
   if (ext === "ts" || ext === "mts" || ext === "cts") return <BadgeIcon bg="#3178c6" fg="#ffffff" text="TS" />;
   if (ext === "js" || ext === "mjs" || ext === "cjs") return <BadgeIcon bg="#e8c547" fg="#18181b" text="JS" />;
   if (ext === "tsx" || ext === "jsx") {

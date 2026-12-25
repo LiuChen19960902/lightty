@@ -2,7 +2,8 @@ use protocol::{
     DirEntryItem, EntryKind, EnvInfo, GuestPosixPath, HelperError, LineEnding,
     MAX_STAGED_IMAGE_BYTES, TextLoadOutcome, WriteOutcome,
 };
-use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
+use rustix::fs::{CWD, FlockOperation, OFlags, RenameFlags, flock, renameat_with};
+use rustix::io::Errno;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -29,11 +30,12 @@ pub fn env_info() -> EnvInfo {
         .and_then(|p| p.into_os_string().into_string().ok())
         .and_then(|s| GuestPosixPath::try_from(s).ok())
         .unwrap_or_else(|| "/".try_into().unwrap());
-    let default_root = std::env::var("LIGHTTY_DEFAULT_ROOT")
-        .ok()
-        .and_then(|s| GuestPosixPath::try_from(s).ok())
-        .filter(|p| Path::new(p.as_str()).is_dir())
-        .unwrap_or_else(|| home.clone());
+    let local = crate::local_config::LocalConfig::load_default();
+    let default_root =
+        crate::local_config::LocalConfig::resolve_env_str("LIGHTTY_DEFAULT_ROOT", local.default_root.as_deref())
+            .and_then(|s| GuestPosixPath::try_from(s).ok())
+            .filter(|p| Path::new(p.as_str()).is_dir())
+            .unwrap_or_else(|| home.clone());
     EnvInfo {
         uid: rustix::process::getuid().as_raw(),
         home,
@@ -91,7 +93,7 @@ pub fn list_dir(path: &Path, include_hidden: bool) -> io::Result<Vec<DirEntryIte
         if !include_hidden && item.file_name().as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        // 非 UTF-8 文件名不能用替换字符拼出路径，否则后续操作可能命中同名的另一文件。
+        // Non-UTF-8 filenames must not be reconstructed with replacement characters, or later ops could hit another file with the same name.
         let Ok(name) = item.path().into_os_string().into_string() else {
             continue;
         };
@@ -113,14 +115,58 @@ pub fn list_dir(path: &Path, include_hidden: bool) -> io::Result<Vec<DirEntryIte
     Ok(entries)
 }
 
+struct CanvasLockGuard(File);
+
+impl Drop for CanvasLockGuard {
+    fn drop(&mut self) {
+        let _ = flock(&self.0, FlockOperation::Unlock);
+    }
+}
+
+/// When reading or writing `<project>/.lightty/canvas.json`, share `.lightty/.canvas.lock`
+/// with `lightty-canvas-mcp` to eliminate TOCTOU races across `stat -> fsync -> rename`.
+fn acquire_canvas_lock(path: &Path, exclusive: bool) -> io::Result<Option<CanvasLockGuard>> {
+    let is_canvas = path.file_name().and_then(|n| n.to_str()) == Some("canvas.json")
+        && path
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            == Some(".lightty");
+    if !is_canvas {
+        return Ok(None);
+    }
+    let Some(dir) = path.parent() else {
+        return Ok(None);
+    };
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let lock_path = dir.join(".canvas.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)?;
+    flock(
+        &file,
+        if exclusive {
+            FlockOperation::LockExclusive
+        } else {
+            FlockOperation::LockShared
+        },
+    )?;
+    Ok(Some(CanvasLockGuard(file)))
+}
+
 pub fn read_text(path: &Path, limit: u64) -> io::Result<TextLoadOutcome> {
+    let _canvas_lock = acquire_canvas_lock(path, false)?;
     let file = File::options()
         .read(true)
         .custom_flags(OFlags::NONBLOCK.bits() as i32)
         .open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file() {
-        return Err(io::Error::other("只能读取普通文件"));
+        return Err(io::Error::other("can only read regular files"));
     }
     let size = meta.len();
     let mtime_ns = mtime_ns(&meta);
@@ -153,7 +199,7 @@ pub fn read_text(path: &Path, limit: u64) -> io::Result<TextLoadOutcome> {
             return Ok(TextLoadOutcome::LossyNonUtf8 {
                 preview_content: String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)])
                     .into_owned(),
-                detected_hint: "非 UTF-8，仅供只读预览".into(),
+                detected_hint: "Non-UTF-8, read-only preview".into(),
                 size,
                 mtime_ns,
             });
@@ -217,18 +263,39 @@ fn replace(path: &Path, bytes: &[u8], meta: Option<&Metadata>) -> io::Result<()>
             }
         };
         if let Err(e) = save_bytes(&mut file, bytes, meta) {
+            drop(file);
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
-        let result = if meta.is_some() {
+        // On Windows 9p/drvfs (/mnt/*), close the temp file handle first or rename/remove may fail with EACCES.
+        drop(file);
+        let can_retry_ntfs = meta.is_some_and(|m| !m.permissions().readonly());
+        let mut result = if meta.is_some() {
             fs::rename(&tmp, path)
         } else {
             rename(&tmp, path)
         };
+        if can_retry_ntfs {
+            for delay_ms in [15u64, 30, 60, 100, 150] {
+                match &result {
+                    Ok(()) => break,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::PermissionDenied | ErrorKind::ResourceBusy
+                        ) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                        result = fs::rename(&tmp, path);
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
         match result {
             Ok(()) => return Ok(()),
             Err(e) => {
-                fs::remove_file(&tmp)?;
+                let _ = fs::remove_file(&tmp);
                 if !matches!(
                     e.kind(),
                     ErrorKind::ResourceBusy | ErrorKind::CrossesDevices
@@ -255,6 +322,7 @@ pub fn write_text(
     expected_size: Option<u64>,
     force: bool,
 ) -> Result<WriteOutcome, HelperError> {
+    let _canvas_lock = acquire_canvas_lock(path, true).map_err(at(path))?;
     let (target, meta) = match fs::symlink_metadata(path) {
         Ok(m) if m.is_symlink() => {
             let link_error = |err: io::Error| {
@@ -291,7 +359,7 @@ pub fn write_text(
     }
     if meta.as_ref().is_some_and(|m| !m.is_file()) {
         return Err(HelperError::Io {
-            message: "只能保存普通文件".into(),
+            message: "can only save regular files".into(),
         });
     }
     let mut bytes = Vec::with_capacity(content.len() + 3);
@@ -333,16 +401,26 @@ pub fn create(path: &Path, is_dir: bool) -> io::Result<()> {
 }
 
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    Ok(renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?)
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        // WSL2 9p/drvfs (/mnt/*) does not support RENAME_NOREPLACE and returns EINVAL / EOPNOTSUPP / ENOSYS;
+        // check symlink_metadata before falling back to plain rename so existing files or symlinks are never overwritten.
+        Err(Errno::INVAL | Errno::OPNOTSUPP | Errno::NOSYS) => match fs::symlink_metadata(to) {
+            Ok(_) => Err(io::Error::new(ErrorKind::AlreadyExists, "target path already exists")),
+            Err(e) if e.kind() == ErrorKind::NotFound => fs::rename(from, to),
+            Err(e) => Err(e),
+        },
+        Err(err) => Err(err.into()),
+    }
 }
 
 pub fn delete(path: &Path, recursive: bool) -> io::Result<()> {
-    // Linux 会跟随以斜杠结尾的目录软链接，连 lstat 也会返回目标目录。
+    // Linux follows directory symlinks with a trailing slash even for lstat.
     let path = path.components().as_path();
     if path.file_name().is_none() {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "缺少可删除的条目名",
+            "missing entry name to delete",
         ));
     }
     if !fs::symlink_metadata(path)?.is_dir() {
@@ -366,7 +444,7 @@ fn ensure_private_dir(path: &Path, uid: u32) -> io::Result<()> {
     if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
         return Err(io::Error::new(
             ErrorKind::PermissionDenied,
-            "临时目录权限或归属不安全",
+            "unsafe temp directory permissions or ownership",
         ));
     }
     if meta.mode() & 0o777 != 0o700 {
@@ -383,13 +461,13 @@ pub fn stage_temp_file(ext: &str, data: &[u8]) -> io::Result<GuestPosixPath> {
     ) {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "仅支持 png/jpg/jpeg/gif/webp/bmp 临时图片格式",
+            "only png/jpg/jpeg/gif/webp/bmp temp image formats are supported",
         ));
     }
     if data.is_empty() || data.len() > MAX_STAGED_IMAGE_BYTES {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
-            "暂存图片为空或超过 16 MiB 上限",
+            "staged image is empty or exceeds the 16 MiB limit",
         ));
     }
     let uid = rustix::process::getuid().as_raw();
@@ -398,7 +476,7 @@ pub fn stage_temp_file(ext: &str, data: &[u8]) -> io::Result<GuestPosixPath> {
     let dir = root.join("clipboard");
     ensure_private_dir(&dir, uid)?;
 
-    // 顺手清理超过 2 小时的旧暂存图片，避免 /tmp 无限堆积。
+    // Prune staged images older than 2 hours to prevent unbounded /tmp growth.
     if let Ok(entries) = fs::read_dir(&dir) {
         let now = SystemTime::now();
         let mut files: Vec<(SystemTime, PathBuf)> = entries
@@ -443,6 +521,6 @@ pub fn stage_temp_file(ext: &str, data: &[u8]) -> io::Result<GuestPosixPath> {
     let path = target
         .into_os_string()
         .into_string()
-        .map_err(|_| io::Error::other("临时路径不是有效 UTF-8"))?;
+        .map_err(|_| io::Error::other("temp path is not valid UTF-8"))?;
     GuestPosixPath::try_from(path).map_err(io::Error::other)
 }

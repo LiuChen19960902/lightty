@@ -29,7 +29,7 @@ import {
 } from "../terminal/transport.ts";
 import { parseUnifiedDiff } from "../diff/parseDiff.ts";
 
-test("自动连接只从运行中的非系统发行版选择", () => {
+test("auto-connect selects only running non-system distros", () => {
   const stopped = { name: "Debian", running: false };
   const system = { name: "docker-desktop", running: true, is_system_distro: true };
   const a = { name: "A", running: true };
@@ -40,7 +40,7 @@ test("自动连接只从运行中的非系统发行版选择", () => {
   assert.equal(startupDistro([system, a], null), a);
 });
 
-test("树投影保留顺序、深度并跳过折叠的子树", () => {
+test("tree projection preserves order and depth and skips collapsed subtrees", () => {
   const dir = { path: "/r/lib", kind: "symlink_directory" };
   const main = { path: "/r/main.ts", kind: "file" };
   const leaf = { path: "/r/lib/f", kind: "file" };
@@ -62,7 +62,7 @@ test("树投影保留顺序、深度并跳过折叠的子树", () => {
   );
 });
 
-test("监控去重，保留根目录和标签父目录，总数不超过 256", () => {
+test("watch list deduplicates, keeps root and tab parents, and caps at 256", () => {
   const expanded = new Set(Array.from({ length: 300 }, (_, i) => "/r/" + i));
   const dirs = watchDirs("/r", expanded, ["/r/x", "/other/a", "/other/b"]);
   assert.equal(dirs.length, 256);
@@ -71,7 +71,7 @@ test("监控去重，保留根目录和标签父目录，总数不超过 256", (
   assert.deepEqual(watchDirs("/r", expanded, ["/r/x", "/other/a"], ["/background/tab"]), dirs);
 });
 
-test("Markdown 图片相对路径和根相对路径都留在当前令牌下", () => {
+test("Markdown relative and root-relative image URLs stay under the active token", () => {
   const base = "http://127.0.0.1:30875/preview/token";
   const url = base + "/pages/index.md";
   assert.equal(imageURL("./a.png", url), base + "/pages/a.png");
@@ -95,7 +95,7 @@ test("Markdown 图片相对路径和根相对路径都留在当前令牌下", ()
   ]);
 });
 
-test("纳秒精度、干净标签重载和脏标签冲突", async () => {
+test("nanosecond precision, clean tab reload, and dirty tab conflict", async () => {
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: { getItem: () => null, setItem() {} },
@@ -148,12 +148,12 @@ test("纳秒精度、干净标签重载和脏标签冲突", async () => {
   assert.equal(tab.isDirty, false);
 });
 
-test("仅在连接后创建首个终端，按目录新建、切换、关闭、重启时保留其他标签", async () => {
+test("creates first terminal only after connect, keeps other tabs on new/switch/close/restart", async () => {
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: {
       getItem: (name) =>
-        name === "spaces:Ubuntu"
+        name === "spaces:Ubuntu2"
           ? JSON.stringify({ spaces: [{ rootPath: "/saved", name: "saved" }], activeIndex: 0 })
           : null,
       setItem() {},
@@ -175,7 +175,7 @@ test("仅在连接后创建首个终端，按目录新建、切换、关闭、�
   const store = new WorkspaceStore();
   store.newTerminal();
   assert.equal(store.terminals.length, 0);
-  await store.connect({ name: "Ubuntu", running: true }, false);
+  await store.connect({ name: "Ubuntu2", running: true }, false);
   const [first] = store.terminals;
   assert.equal(first.cwd, "/saved");
   assert.equal(store.activeTerminalId, first.id);
@@ -185,20 +185,20 @@ test("仅在连接后创建首个终端，按目录新建、切换、关闭、�
   const second = store.terminals[0];
   assert.equal(second.cwd, "/saved/src");
   assert.notEqual(second.id, first.id);
-  second.state = { kind: "exited", reason: "终端已退出" };
+  second.state = { kind: "exited", reason: "Terminal exited" };
   store.newTerminal(second.cwd, second);
   assert.equal(store.terminals.length, 1);
   assert.notEqual(store.activeTerminalId, second.id);
   assert.equal(store.terminals[0].state.kind, "starting");
   const switching = store.connect({ name: "Debian", running: true }, false);
-  assert.match(store.question.detail, /1 个终端会话/);
+  assert.match(store.question.detail, /1 terminal session/);
   store.question.answer("yes");
   await switching;
   assert.equal(store.terminals.length, 1);
   assert.equal(store.terminals[0].cwd, "/workspace");
 });
 
-test("检查器随文件打开，收起保留文档，关掉最后一个文件不影响终端", async () => {
+test("inspector opens with file, keeps docs when collapsed, and leaves terminal intact when closing last file", async () => {
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
     value: { getItem: () => null, setItem() {} },
@@ -234,7 +234,7 @@ test("检查器随文件打开，收起保留文档，关掉最后一个文件�
   assert.equal(store.terminals[0], terminal);
 });
 
-test("三栏缩至 800px 仍保留至少 240px 的终端，收起两侧归还全部宽度", () => {
+test("3-pane layout reserves at least 240px for terminal down to 800px and returns width when collapsed", () => {
   for (const width of [800, 980, 1500]) {
     for (const sidebar of [10, 240, 900, null]) {
       for (const inspector of [100, 500, 1400, null]) {
@@ -247,7 +247,7 @@ test("三栏缩至 800px 仍保留至少 240px 的终端，收起两侧归还全
   }
 });
 
-test("终端保留普通 Ctrl 组合键，仅接管指定宿主快捷键", () => {
+test("terminal preserves regular Ctrl chords and intercepts only designated host shortcuts", () => {
   for (const key of "wscdbtv") assert.equal(shortcut({ ctrlKey: true, key }, true), undefined);
   for (const key of "TW") {
     assert.equal(shortcut({ ctrlKey: true, shiftKey: true, key }, true), undefined);
@@ -277,30 +277,30 @@ test("终端保留普通 Ctrl 组合键，仅接管指定宿主快捷键", () =>
   assert.equal(modifiedEnter({ ...base, shiftKey: true, keyCode: 229, key: "Enter" }), undefined);
 });
 
-test("非鼠标追踪且无选区时修正 Shift+左键起选，保留鼠标追踪绕过与已有选区扩展", () => {
+test("normalizes Shift+left-click without mouse tracking or selection while preserving tracking bypass and selection extension", () => {
   const shiftLeft = { button: 0, shiftKey: true, ctrlKey: false, metaKey: false };
-  // mosh / 普通 shell 下无选区按住 Shift+左键拖拽：需剥离 shiftKey 正常起选
+  // Shift+left drag without selection in mosh / plain shell: strip shiftKey so selection starts normally
   assert.equal(shouldNormalizeShiftSelection(shiftLeft, "none", false), true);
-  // 已有选区时：保留 Shift+单击扩展选区
+  // With existing selection: keep Shift+click to extend selection
   assert.equal(shouldNormalizeShiftSelection(shiftLeft, "none", true), false);
-  // 开启鼠标追踪时（herdr / tmux mouse on）：保留 shiftKey 触发 xterm 原生强制选区
+  // With mouse tracking enabled (herdr / tmux mouse on): keep shiftKey for xterm native force-selection
   for (const mode of ["x10", "vt200", "drag", "any"]) {
     assert.equal(shouldNormalizeShiftSelection(shiftLeft, mode, false), false);
   }
-  // 普通左键、右键、带 Ctrl/Meta 时不改写
+  // Do not rewrite plain left-click, right-click, or Ctrl/Meta combinations
   assert.equal(shouldNormalizeShiftSelection({ ...shiftLeft, shiftKey: false }, "none", false), false);
   assert.equal(shouldNormalizeShiftSelection({ ...shiftLeft, button: 2 }, "none", false), false);
   assert.equal(shouldNormalizeShiftSelection({ ...shiftLeft, ctrlKey: true }, "none", false), false);
   assert.equal(shouldNormalizeShiftSelection({ ...shiftLeft, metaKey: true }, "none", false), false);
 
-  // ?1003h (any) 悬停防误清选区：仅在无按键且已有选区时拦截，拖拽中或清选区后不拦截
+  // ?1003h (any) hover suppression: intercept only with no button held and an active selection
   assert.equal(shouldSuppressHoverMouseReport({ buttons: 0 }, "any", true), true);
   assert.equal(shouldSuppressHoverMouseReport({ buttons: 1 }, "any", true), false);
   assert.equal(shouldSuppressHoverMouseReport({ buttons: 0 }, "any", false), false);
   assert.equal(shouldSuppressHoverMouseReport({ buttons: 0 }, "drag", true), false);
   assert.equal(shouldSuppressHoverMouseReport({ buttons: 0 }, "none", true), false);
 
-  // 有选区时 Ctrl+C 与 Ctrl+Shift+C 均复制，无选区时不接管
+  // Copy on both Ctrl+C and Ctrl+Shift+C when selection exists; pass through when no selection
   const ctrlC = { ctrlKey: true, shiftKey: false, altKey: false, metaKey: false, isComposing: false, key: "c" };
   assert.equal(shouldCopySelectionOnKey(ctrlC, true), true);
   assert.equal(shouldCopySelectionOnKey({ ...ctrlC, shiftKey: true, key: "C" }, true), true);
@@ -308,7 +308,7 @@ test("非鼠标追踪且无选区时修正 Shift+左键起选，保留鼠标追�
   assert.equal(shouldCopySelectionOnKey({ ...ctrlC, altKey: true }, true), false);
 });
 
-test("仅 Markdown 默认分栏，HTML 与图片默认纯预览", async () => {
+test("only Markdown defaults to split view; HTML, SVG, and images default to preview", async () => {
   const { connect } = spacesFixture();
   const s = await connect();
   await s.select({ path: "/workspace/readme.md", kind: "file" });
@@ -323,7 +323,7 @@ test("仅 Markdown 默认分栏，HTML 与图片默认纯预览", async () => {
   assert.equal(s.active.mode, "edit");
 });
 
-test("初始回显在绑定后补额度，渲染回调按批次和定时器归还，退出后停止", async () => {
+test("initial output replenishes credit after bind, batches ACKs by threshold and timer, and stops on dispose", async () => {
   const acks = [];
   const io = createTransport(
     async () => {},
@@ -352,7 +352,7 @@ test("初始回显在绑定后补额度，渲染回调按批次和定时器归�
   ]);
 });
 
-test("大段粘贴按 64 KiB 串行切片，二进制和 UTF-8 输入不丢字节", async () => {
+test("large pastes chunk serially at 64 KiB without losing binary or UTF-8 bytes", async () => {
   const chunks = [];
   let busy = false;
   const io = createTransport(
@@ -368,7 +368,7 @@ test("大段粘贴按 64 KiB 串行切片，二进制和 UTF-8 输入不丢字�
     assert.fail,
   );
   io.input(new Uint8Array());
-  const utf8 = new TextEncoder().encode("汉".repeat(44000));
+  const utf8 = new TextEncoder().encode("\u{20AC}".repeat(44000));
   io.input(utf8);
   io.bind(42);
   await io.input(binaryBytes("\0\xff\x03"));
@@ -410,35 +410,35 @@ function spacesFixture() {
     calls,
     connect: async () => {
       const store = new WorkspaceStore();
-      await store.connect({ name: "Ubuntu" }, false);
+      await store.connect({ name: "Ubuntu2" }, false);
       return store;
     },
   };
 }
 
-test("项目按发行版持久化，首次激活才启动，手动关空后切换不重启", async () => {
+test("spaces persist per distro, start lazily on first activation, and stay closed when emptied manually", async () => {
   const { saved, connect } = spacesFixture();
-  saved.set("spaces:Ubuntu", "[broken");
+  saved.set("spaces:Ubuntu2", "[broken");
   const store = await connect();
   const a = store.space;
   assert.equal(a.rootPath, "/workspace");
   assert.equal(a.terminals.length, 1);
-  store.createSpace("/other", "工具");
+  store.createSpace("/other", "Tools");
   const b = store.space;
   assert.equal(b.terminals[0].cwd, "/other");
   const rename = store.renameSpace();
-  store.question.answer("工具链");
+  store.question.answer("Toolchain");
   await rename;
-  assert.equal(b.name, "工具链");
-  assert.deepEqual(JSON.parse(saved.get("spaces:Ubuntu")), {
+  assert.equal(b.name, "Toolchain");
+  assert.deepEqual(JSON.parse(saved.get("spaces:Ubuntu2")), {
     spaces: [
       { rootPath: "/workspace", name: "workspace" },
-      { rootPath: "/other", name: "工具链" },
+      { rootPath: "/other", name: "Toolchain" },
     ],
     activeIndex: 1,
   });
   const restored = await connect();
-  assert.equal(restored.space.name, "工具链");
+  assert.equal(restored.space.name, "Toolchain");
   const [one, two] = restored.spaces;
   assert.deepEqual([one.terminals.length, two.terminals.length], [0, 1]);
   restored.switchSpace(one);
@@ -453,7 +453,7 @@ test("项目按发行版持久化，首次激活才启动，手动关空后切�
   assert.equal(restored.spaces.length, 1);
 });
 
-test("项目独立保留目录、文件、终端与检查器，后台标签父目录仍受监控，关闭可取消", async () => {
+test("spaces isolate tree, tabs, terminal, and inspector while keeping background tab parents watched and close cancellable", async () => {
   const { connect, calls } = spacesFixture();
   const s = await connect(),
     a = s.space;
@@ -487,7 +487,7 @@ test("项目独立保留目录、文件、终端与检查器，后台标签父�
   assert.equal(s.spaces.length, 1);
 });
 
-test("后台项目迟到的文件请求只写回原项目", async () => {
+test("late file responses for a background space write back only to the originating space", async () => {
   const { connect } = spacesFixture();
   const s = await connect(),
     a = s.space;
@@ -499,22 +499,22 @@ test("后台项目迟到的文件请求只写回原项目", async () => {
   assert.equal(s.space.rows[0].path, "/tmp/src");
 });
 
-test("实时目录更新默认跟随当前项目，锁定后仅更新终端并支持手动切换或新建", async () => {
+test("live cwd updates follow active project by default, stay terminal-only when locked, and support manual navigation", async () => {
   const { connect } = spacesFixture();
   const s = await connect(),
     a = s.space,
     t = s.terminals[0];
   t.state = { kind: "live", info: { pty_id: 42, cwd: t.cwd, shell: "/bin/bash" } };
-  const e = { distro: "Ubuntu", event: "pty_cwd_changed", pty_id: 42, cwd: "/tmp/demo" };
+  const e = { distro: "Ubuntu2", event: "pty_cwd_changed", pty_id: 42, cwd: "/tmp/demo" };
   s.ptyCwd(t, { ...e, pty_id: 12 });
   s.ptyCwd(t, { ...e, distro: "x" });
   assert.equal(t.cwd, "/workspace");
   assert.equal(s.root, "/workspace");
-  // 默认开启跟随：当前终端切换目录时自动切换项目根
+  // Following enabled by default: terminal cwd change updates project root automatically
   s.ptyCwd(t, e);
   assert.equal(t.cwd, "/tmp/demo");
   assert.equal(s.root, "/tmp/demo");
-  // 锁定跟随：终端目录变化不再自动切换项目根
+  // Follow locked: terminal cwd changes no longer update project root
   s.toggleFollowFocus();
   assert.equal(s.space.followFocus, false);
   s.ptyCwd(t, { ...e, cwd: "/tmp/next" });
@@ -524,12 +524,12 @@ test("实时目录更新默认跟随当前项目，锁定后仅更新终端并�
   assert.equal(s.root, "/tmp/next");
   s.createSpace("/tmp/sub");
   assert.equal(s.root, "/tmp/sub");
-  // 后台项目的终端目录变化不影响当前项目，也不影响已锁定的原项目
+  // Background space terminal cwd changes do not affect active or locked spaces
   s.ptyCwd(t, { ...e, cwd: "/tmp/third" });
   assert.equal(a.rootPath, "/tmp/next");
   assert.equal(t.cwd, "/tmp/third");
   assert.equal(s.terminals[0].cwd, "/tmp/sub");
-  assert.equal(oscDirectory("file://ubuntu/tmp/a%20b/%E4%B8%AD"), "/tmp/a b/中");
+  assert.equal(oscDirectory("file://ubuntu/tmp/a%20b/caf%C3%A9"), "/tmp/a b/caf\u{00E9}");
   for (const bad of ["https://example.com/foo", "file:///bad%00path", "file:///bad%zz", "relative"])
     assert.equal(oscDirectory(bad), undefined);
 });
@@ -558,15 +558,15 @@ function remoteFixture() {
   };
   return api;
 }
-test("Herdr 焦点事件按目标自动跟随目录树，锁定后暂停并在解锁时同步，且保留已打开文件", async () => {
+test("Herdr focus events follow the file tree per target, pause when locked, sync on unlock, and keep open tabs", async () => {
   const { connect } = remoteFixture();
   const s = await connect();
   await s.select({ path: "/workspace/x", kind: "file" });
   assert.equal(s.tabs.length, 1);
 
-  // 本地 Herdr 切换空间 -> 自动切右侧目录树，保留编辑标签
+  // Local Herdr workspace switch -> updates right file tree and preserves editor tabs
   s.onHerdrFocus({
-    distro: "Ubuntu",
+    distro: "Ubuntu2",
     event: "herdr_focus_changed",
     cwd: "/tmp/demo",
     workspace_label: "demo",
@@ -574,19 +574,19 @@ test("Herdr 焦点事件按目标自动跟随目录树，锁定后暂停并在�
   assert.equal(s.root, "/tmp/demo");
   assert.equal(s.tabs.length, 1);
 
-  // 远端目标的 Herdr 事件不干扰本地空间
+  // Remote Herdr events do not interfere with the local space
   s.onHerdrFocus({
-    distro: "ssh://Ubuntu/home",
+    distro: "ssh://Ubuntu2/home",
     event: "herdr_focus_changed",
     cwd: "/srv/remote-proj",
     workspace_label: "remote-proj",
   });
   assert.equal(s.root, "/tmp/demo");
 
-  // 锁定后忽略新焦点，重新开启跟随立即同步到最新焦点目录
+  // Ignore new focus while locked; sync immediately to latest focus when unlocked
   s.toggleFollowFocus();
   s.onHerdrFocus({
-    distro: "Ubuntu",
+    distro: "Ubuntu2",
     event: "herdr_focus_changed",
     cwd: "/tmp/locked-target",
     workspace_label: "locked-target",
@@ -595,13 +595,13 @@ test("Herdr 焦点事件按目标自动跟随目录树，锁定后暂停并在�
   s.toggleFollowFocus();
   assert.equal(s.root, "/tmp/locked-target");
 
-  // 切到远端空间连接成功后，自动同步远端缓存的 Herdr 焦点目录
+  // Connecting to a remote space applies its cached Herdr focused directory
   s.createRemote("home", "mosh");
   await settle();
-  assert.equal(s.space.target, "ssh://Ubuntu/home");
+  assert.equal(s.space.target, "ssh://Ubuntu2/home");
   assert.equal(s.root, "/srv/remote-proj");
 });
-test("远程目标拒绝选项、非法用户名和超长别名", async () => {
+test("remote targets reject options, invalid usernames, and overly long aliases", async () => {
   const f = remoteFixture(),
     s = await f.connect();
   for (const host of [
@@ -622,17 +622,17 @@ test("远程目标拒绝选项、非法用户名和超长别名", async () => {
   assert.equal(f.attempts(), 0);
   assert.equal(s.spaces.length, 1);
 });
-test("混合项目持久化，重启只恢复本地终端，首次点选才连接，远端默认路径跟随环境", async () => {
+test("mixed spaces persist, restore local terminal on restart, connect remote on first click, and follow remote default root", async () => {
   const f = remoteFixture(),
     s = await f.connect();
-  s.createRemote(" dev@host.test ", "mosh", "", "研发");
+  s.createRemote(" dev@host.test ", "mosh", "", "Dev");
   assert.equal(s.activeTerminal.defaultCwd, true);
   await settle();
   assert.equal(s.root, "/srv/app");
   assert.equal(s.activeTerminal.cwd, s.root);
-  const snapshot = JSON.parse(f.saved.get("spaces:Ubuntu"));
+  const snapshot = JSON.parse(f.saved.get("spaces:Ubuntu2"));
   assert.deepEqual(snapshot.spaces[1], {
-    name: "研发",
+    name: "Dev",
     rootPath: "/srv/app",
     remote: { host: "dev@host.test", transport: "mosh" },
   });
@@ -646,15 +646,15 @@ test("混合项目持久化，重启只恢复本地终端，首次点选才连�
   await settle();
   assert.equal(f.attempts(), 2);
   assert.equal(remote.terminals.length, 1);
-  assert.equal(restored.space.target, "ssh://Ubuntu/dev@host.test");
+  assert.equal(restored.space.target, "ssh://Ubuntu2/dev@host.test");
   await restored.listSshHosts();
-  assert.equal(f.trace.at(-1).distro, "Ubuntu");
+  assert.equal(f.trace.at(-1).distro, "Ubuntu2");
   await restored.externalTerminal();
   assert.deepEqual(f.trace.at(-1).remote, remote.remote);
-  assert.equal(f.trace.at(-1).distro, "Ubuntu");
+  assert.equal(f.trace.at(-1).distro, "Ubuntu2");
   await assert.rejects(restored.reveal("/file"), /UNC/);
 });
-test("连接失败与断线保留终端和脏文件，不在刷新、磁盘事件或焦点检查时重连", async () => {
+test("connect failure and disconnect preserve terminal and dirty files without auto-reconnecting", async () => {
   const f = remoteFixture(),
     s = await f.connect();
   let rejectDial;
@@ -678,12 +678,12 @@ test("连接失败与断线保留终端和脏文件，不在刷新、磁盘事�
   assert.equal(s.root, "/src");
   await s.select({ path: "/src/test", kind: "file" });
   const file = s.active;
-  s.edit(file, Text.of(["修改"]));
+  s.edit(file, Text.of(["edited"]));
   s.onDisconnected(s.space.target);
   await s.inspect(file);
   await s.refresh();
   s.onFsChanged({ distro: s.space.target, dirs: ["/src"], paths: [] });
-  await assert.rejects(s.save(file), /远程目录未连接/);
+  await assert.rejects(s.save(file), /Remote directory is not connected/);
   assert.equal(file.isDirty, true);
   assert.equal(s.activeTerminal, terminal);
   assert.equal(f.attempts(), 2);
@@ -693,7 +693,7 @@ test("连接失败与断线保留终端和脏文件，不在刷新、磁盘事�
   assert.equal(f.attempts(), 3);
   assert.equal(s.activeTerminal, terminal);
 });
-test("同路径跨主机编辑、保存、重命名、收藏与 FsChanged 只影响事件目标", async () => {
+test("same path across hosts scopes edits, saves, renames, bookmarks, and FsChanged to the event target", async () => {
   const f = remoteFixture(),
     s = await f.connect();
   const file = { path: "/workspace/a.html", name: "a.html", kind: "file" };
@@ -729,7 +729,7 @@ test("同路径跨主机编辑、保存、重命名、收藏与 FsChanged 只影
   assert.equal(remote.path, "/workspace/new.html");
   assert.equal(local.path, "/workspace/a.html");
 });
-test("同主机复用文件连接，tmux 按项目空间独立分配且重启或切 SSH 后沿用，最后关闭才断开", async () => {
+test("reuses file connection per host, isolates tmux sessions per space, and disconnects only on closing the last space", async () => {
   const f = remoteFixture(),
     s = await f.connect();
   s.createRemote("home", "mosh");
@@ -746,7 +746,7 @@ test("同主机复用文件连接，tmux 按项目空间独立分配且重启或
   assert.equal(f.attempts(), 1);
   for (const n of [0, 0, 1]) {
     const pending = s.closeSpace();
-    s.question.answer("关闭");
+    s.question.answer("close");
     await pending;
     assert.equal(f.trace.filter((c) => c.cmd === "disconnect_remote").length, n);
   }
@@ -757,7 +757,7 @@ test("同主机复用文件连接，tmux 按项目空间独立分配且重启或
   assert.equal(s.activeTerminal.remote.tmux_session, "x".repeat(62) + "-2");
 });
 
-test("Git Diff 解析器准确计算增删行数并对齐左右分栏", () => {
+test("Git diff parser counts added/removed lines accurately and aligns side-by-side rows", () => {
   const sample = [
     "diff --git a/a.ts b/a.ts",
     "index 111..222 100644",
@@ -781,7 +781,7 @@ test("Git Diff 解析器准确计算增删行数并对齐左右分栏", () => {
   assert.equal(parsed.split[3].right?.text, "const c = 30;");
 });
 
-test("Git 变更视图加载状态、复用 Diff 标签且与编辑标签隔离", async () => {
+test("Git changes view loads status, reuses Diff tabs, and isolates them from editor tabs", async () => {
   const base = spacesFixture();
   const ipc = window.__TAURI_INTERNALS__;
   const orig = ipc.invoke;
@@ -827,17 +827,17 @@ test("Git 变更视图加载状态、复用 Diff 标签且与编辑标签隔离"
   assert.equal(s.tabs.length, 2);
   assert.equal(s.active.diff?.relPath, "x");
   assert.equal(s.active.diff?.diff.includes("+new"), true);
-  // 再次打开同一文件的 Diff 复用同一标签并刷新
+  // Reopening diff for the same file reuses and refreshes the existing tab
   await s.openDiffForFile("/workspace/x");
   assert.equal(s.tabs.length, 2);
   assert.equal(diffCalls, 2);
 });
 
-test("OSC 52/9/99 解析正确解码 UTF-8，拒绝剪贴板读取查询与进度条噪音", () => {
-  const b64 = Buffer.from("你好 herdr 🚀", "utf8").toString("base64");
-  assert.equal(parseOsc52("c;" + b64), "你好 herdr 🚀");
-  assert.equal(parseOsc52(";" + b64.slice(0, 6) + "\n" + b64.slice(6)), "你好 herdr 🚀");
-  assert.equal(parseOsc52("cp;" + b64), "你好 herdr 🚀");
+test("OSC 52/9/99 parsing decodes UTF-8 and rejects clipboard read queries and progress noise", () => {
+  const b64 = Buffer.from("caf\u{00E9} herdr \u{1F680}", "utf8").toString("base64");
+  assert.equal(parseOsc52("c;" + b64), "caf\u{00E9} herdr \u{1F680}");
+  assert.equal(parseOsc52(";" + b64.slice(0, 6) + "\n" + b64.slice(6)), "caf\u{00E9} herdr \u{1F680}");
+  assert.equal(parseOsc52("cp;" + b64), "caf\u{00E9} herdr \u{1F680}");
   assert.equal(parseOsc52("c;?"), undefined);
   assert.equal(parseOsc52("c;"), undefined);
   assert.equal(parseOsc52("bad;" + b64), undefined);
@@ -848,15 +848,15 @@ test("OSC 52/9/99 解析正确解码 UTF-8，拒绝剪贴板读取查询与进�
   assert.equal(parseOsc9("   "), undefined);
 
   const osc99 = createOsc99Parser();
-  assert.equal(osc99("i=1:d=0;Codex 完成"), undefined);
-  assert.deepEqual(osc99("i=1:p=body;构建通过"), { title: "Codex 完成", body: "构建通过" });
+  assert.equal(osc99("i=1:d=0;Codex done"), undefined);
+  assert.deepEqual(osc99("i=1:p=body;Build passed"), { title: "Codex done", body: "Build passed" });
   assert.deepEqual(
-    osc99("i=2:p=body:e=1;" + Buffer.from("通知正文", "utf8").toString("base64")),
-    { title: "Lightty", body: "通知正文" },
+    osc99("i=2:p=body:e=1;" + Buffer.from("Notification body", "utf8").toString("base64")),
+    { title: "Lightty", body: "Notification body" },
   );
 });
 
-test("Kitty Keyboard Protocol 完整编码避免 Esc 延迟与组合键丢失，同时保留缩放与 Mosh 回退", () => {
+test("full Kitty Keyboard Protocol avoids Esc delay and dropped chords while keeping zoom and Mosh fallback", () => {
   const k = (ev) => ({ ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, isComposing: false, ...ev });
 
   // Kitty flags=1 (disambiguate)
@@ -871,20 +871,20 @@ test("Kitty Keyboard Protocol 完整编码避免 Esc 延迟与组合键丢失，
   assert.equal(encodeTerminalKey(k({ key: "?", code: "Slash", ctrlKey: true, shiftKey: true }), 1, 0), "\x1b[47;6u");
   // Kitty flags=5 (disambiguate + alternate keys)
   assert.equal(encodeTerminalKey(k({ key: "H", code: "KeyH", ctrlKey: true, shiftKey: true }), 5, 0), "\x1b[104:72;6u");
-  // AltGr 字符输入不被劫持
+  // Do not hijack AltGr character input
   assert.equal(
     encodeTerminalKey(k({ key: "@", code: "KeyQ", ctrlKey: true, altKey: true, getModifierState: (m) => m === "AltGraph" }), 1, 0),
     undefined,
   );
-  // 普通模式（如 Mosh 剥离 Kitty 协商）：保留 modifiedEnter，不污染普通 bash
+  // Plain mode (e.g. Mosh stripping Kitty negotiation): keep modifiedEnter without polluting plain bash
   assert.equal(encodeTerminalKey(k({ key: "Enter", shiftKey: true }), 0, 0), "\x1b[13;2u");
   assert.equal(encodeTerminalKey(k({ key: "Enter", shiftKey: true }), 0, 2), "\x1b[27;2;13~");
   assert.equal(encodeTerminalKey(k({ key: "Escape" }), 0, 0), undefined);
   assert.equal(encodeTerminalKey(k({ key: "H", code: "KeyH", ctrlKey: true, shiftKey: true }), 0, 0), undefined);
-  // modifyOtherKeys=2 编码扩展组合键
+  // modifyOtherKeys=2 encodes extended chords
   assert.equal(encodeTerminalKey(k({ key: "Tab", ctrlKey: true }), 0, 2), "\x1b[27;5;9~");
 
-  // 终端字号缩放快捷键与 Ctrl+_ (撤销) 隔离
+  // Terminal font zoom shortcuts remain isolated from Ctrl+_ (undo)
   assert.equal(shortcut(k({ key: "=", code: "Equal", ctrlKey: true }), true), "zoom-in");
   assert.equal(shortcut(k({ key: "+", code: "Equal", ctrlKey: true, shiftKey: true }), true), "zoom-in");
   assert.equal(shortcut(k({ key: "+", code: "NumpadAdd", ctrlKey: true }), false), "zoom-in");
@@ -894,7 +894,7 @@ test("Kitty Keyboard Protocol 完整编码避免 Esc 延迟与组合键丢失，
   assert.equal(shortcut(k({ key: "0", code: "Numpad0", ctrlKey: true }), false), "zoom-reset");
 });
 
-test("终端字号缩放受上下限约束并持久化到 localStorage", () => {
+test("terminal font zoom clamps within bounds and persists to localStorage", () => {
   const saved = new Map();
   Object.defineProperty(globalThis, "localStorage", {
     configurable: true,
@@ -917,7 +917,7 @@ test("终端字号缩放受上下限约束并持久化到 localStorage", () => {
   assert.equal(saved.get("terminalFontSize"), "13");
 });
 
-test("本地服务预览仅允许本机环回地址，支持端口简写、标签复用且不污染文件监控", async () => {
+test("local service preview allows only loopback hosts, supports port shorthand, reuses tabs, and never pollutes watches", async () => {
   assert.equal(normalizeLocalServiceUrl("5173"), "http://127.0.0.1:5173/");
   assert.equal(normalizeLocalServiceUrl(":3000/docs?a=1"), "http://127.0.0.1:3000/docs?a=1");
   assert.equal(normalizeLocalServiceUrl("localhost:8080"), "http://localhost:8080/");
@@ -927,7 +927,7 @@ test("本地服务预览仅允许本机环回地址，支持端口简写、标�
   assert.equal(isLocalServiceUrl("http://127.0.0.1:3000/api"), true);
   assert.equal(isLocalServiceUrl("https://example.com/"), false);
   assert.equal(servicePreviewLabel("http://localhost:5173/docs"), "localhost:5173/docs");
-  assert.equal(servicePreviewLabel(""), "服务预览");
+  assert.equal(servicePreviewLabel(""), "Service Preview");
   for (const bad of ["", "0", "70000", "https://example.com", "javascript:alert(1)", "http://u:p@localhost:3000"]) {
     assert.throws(() => normalizeLocalServiceUrl(bad));
   }
@@ -937,20 +937,20 @@ test("本地服务预览仅允许本机环回地址，支持端口简写、标�
   const blank = s.openServicePreview();
   assert.equal(blank.service.url, "");
   assert.equal(s.active, blank);
-  // 传入本地 URL 复用空白标签并记录最近访问
+  // Passing a local URL reuses the blank tab and records it in recent visits
   const loaded = s.openServicePreview("5173");
   assert.equal(loaded, blank);
   assert.equal(loaded.service.url, "http://127.0.0.1:5173/");
   assert.deepEqual(s.recentServiceUrls, ["http://127.0.0.1:5173/"]);
   const beforeNonce = loaded.service.nonce;
-  // 重复打开同一 URL 复用并刷新
+  // Reopening the same URL reuses and refreshes the tab
   assert.equal(s.openServicePreview("http://127.0.0.1:5173/"), loaded);
   assert.equal(loaded.service.nonce, beforeNonce + 1);
-  // 打开另一端口新增独立标签
+  // Opening a different port creates a separate tab
   const second = s.openServicePreview("localhost:3000");
   assert.notEqual(second, loaded);
   assert.equal(s.space.tabs.length, 2);
-  // 触发刷新并确认不会把 service:// 或 http:// 路径送进 sync_watches
+  // Refresh and verify neither service:// nor http:// paths enter sync_watches
   await s.refresh();
   const watchCalls = f.calls.filter((r) => r?.op === "sync_watches");
   assert.equal(watchCalls.length > 0, true);
@@ -958,5 +958,608 @@ test("本地服务预览仅允许本机环回地址，支持端口简写、标�
     for (const dir of call.dirs) {
       assert.equal(dir.startsWith("/"), true, `unexpected watched dir: ${dir}`);
     }
+  }
+});
+
+test("project infinite canvas follows herdr focus switches, watches .lightty changes, and locates files in hidden folders", async () => {
+  const f = spacesFixture();
+  const ipc = window.__TAURI_INTERNALS__;
+  const orig = ipc.invoke;
+  const hiddenEntries = {
+    "/workspace": [
+      { path: "/workspace/.lightty", name: ".lightty", kind: "directory", size: 0, mtime_ns: "1", readonly: false, is_hidden: true, symlink_target: null },
+      { path: "/workspace/x", name: "x", kind: "file", size: 2, mtime_ns: "1", readonly: false, is_hidden: false, symlink_target: null },
+    ],
+    "/workspace/.lightty": [
+      { path: "/workspace/.lightty/assets", name: "assets", kind: "directory", size: 0, mtime_ns: "1", readonly: false, is_hidden: false, symlink_target: null },
+      { path: "/workspace/.lightty/canvas.json", name: "canvas.json", kind: "file", size: 20, mtime_ns: "1", readonly: false, is_hidden: false, symlink_target: null },
+    ],
+    "/workspace/.lightty/assets": [
+      { path: "/workspace/.lightty/assets/shot1.png", name: "shot1.png", kind: "file", size: 128, mtime_ns: "1", readonly: false, is_hidden: false, symlink_target: null },
+    ],
+    "/workspace/other": [],
+  };
+  ipc.invoke = async (cmd, args) => {
+    if (cmd === "helper_request" && args.request?.op === "list_dir" && hiddenEntries[args.request.path]) {
+      return { result: "dir_list", entries: hiddenEntries[args.request.path] };
+    }
+    if (cmd === "helper_request" && args.request?.op === "stat_path") {
+      const p = args.request.path;
+      for (const list of Object.values(hiddenEntries)) {
+        const hit = list.find((e) => e.path === p);
+        if (hit) return { result: "stat", entry: hit };
+      }
+      if (p === "/workspace/other") {
+        return {
+          result: "stat",
+          entry: { path: p, name: "other", kind: "directory", size: 0, mtime_ns: "1", readonly: false, is_hidden: false, symlink_target: null },
+        };
+      }
+    }
+    return orig(cmd, args);
+  };
+
+  const s = await f.connect();
+  const tab = s.openCanvas();
+  assert.equal(s.active, tab);
+  assert.equal(tab.canvas?.canvasPath, "/workspace/.lightty/canvas.json");
+  assert.equal(s.openCanvas(), tab);
+  await settle();
+
+  // sync_watches should automatically watch the .lightty directory
+  const lastWatch = f.calls.filter((r) => r?.op === "sync_watches").at(-1);
+  assert.equal(lastWatch?.dirs.includes("/workspace/.lightty"), true);
+
+  // When external MCP creates .lightty and triggers project-root FsChanged, force resyncing watches
+  const watchCountBefore = f.calls.filter((r) => r?.op === "sync_watches").length;
+  s.onFsChanged({
+    distro: "Ubuntu2",
+    event: "fs_changed",
+    dirs: ["/workspace"],
+    paths: ["/workspace/.lightty"],
+  });
+  await settle();
+  const watchCountAfter = f.calls.filter((r) => r?.op === "sync_watches").length;
+  assert.equal(watchCountAfter > watchCountBefore, true);
+
+  // External MCP writing canvas.json increments nonce on FsChanged
+  const beforeNonce = tab.canvas.nonce;
+  s.onFsChanged({
+    distro: "Ubuntu2",
+    event: "fs_changed",
+    dirs: ["/workspace/.lightty"],
+    paths: ["/workspace/.lightty/canvas.json"],
+  });
+  assert.equal(tab.canvas.nonce, beforeNonce + 1);
+
+  // Clicking an image in canvas locates it inside hidden .lightty/assets/shot1.png
+  s.space.sidebarCollapsed = true;
+  s.space.showHidden = false;
+  await s.locateFileInTree("/workspace/.lightty/assets/shot1.png");
+  assert.equal(s.space.sidebarCollapsed, false);
+  assert.equal(s.space.sidebarView, "files");
+  assert.equal(s.space.showHidden, true);
+  assert.equal(s.space.expandedDirs.has("/workspace/.lightty"), true);
+  assert.equal(s.space.expandedDirs.has("/workspace/.lightty/assets"), true);
+  assert.equal(s.space.selected?.path, "/workspace/.lightty/assets/shot1.png");
+  assert.equal(s.space.scrollTargetPath, "/workspace/.lightty/assets/shot1.png");
+  assert.equal((s.space.scrollTargetSeq ?? 0) > 0, true);
+
+  // Locating an out-of-project file (e.g. /tmp/ext.png) navigates the tree without rebinding the active canvas
+  hiddenEntries["/tmp"] = [
+    { path: "/tmp/ext.png", name: "ext.png", kind: "file", size: 64, mtime_ns: "1", readonly: false, is_hidden: false, symlink_target: null },
+  ];
+  await s.locateFileInTree("/tmp/ext.png");
+  assert.equal(s.space.selected?.path, "/tmp/ext.png");
+  assert.equal(tab.canvas.canvasPath, "/workspace/.lightty/canvas.json");
+
+  // Switching herdr focus switches the project canvas to the new project automatically
+  s.onHerdrFocus({
+    distro: "Ubuntu2",
+    event: "herdr_focus_changed",
+    cwd: "/workspace/other",
+    workspace_label: "other",
+  });
+  await settle();
+  assert.equal(tab.canvas.canvasPath, "/workspace/other/.lightty/canvas.json");
+});
+
+test("canvas project root normalizes to Git repo root: cd into subdir keeps canvas and never crosses $HOME dotfiles repo", async () => {
+  const f = spacesFixture();
+  const ipc = window.__TAURI_INTERNALS__;
+  const orig = ipc.invoke;
+  const repos = new Set(["/workspace/repo/.git", "/home/dev/.git"]);
+  ipc.invoke = async (cmd, args) => {
+    const r = args?.request;
+    if (cmd === "helper_request" && r?.op === "stat_path" && r.path.endsWith("/.git")) {
+      f.calls.push(r);
+      return repos.has(r.path) ? { entry: { path: r.path, kind: "directory" } } : { entry: null };
+    }
+    return orig(cmd, args);
+  };
+  const s = await f.connect();
+  const tab = s.openCanvas();
+  await settle();
+  const focus = async (cwd) => {
+    s.onHerdrFocus({ distro: "Ubuntu2", event: "herdr_focus_changed", cwd, workspace_label: "x" });
+    for (let i = 0; i < 20; i++) await settle();
+  };
+
+  await focus("/workspace/repo/src/deep");
+  assert.equal(tab.canvas.canvasPath, "/workspace/repo/.lightty/canvas.json");
+  const nonce = tab.canvas.nonce;
+  await focus("/workspace/repo/src");
+  assert.equal(tab.canvas.canvasPath, "/workspace/repo/.lightty/canvas.json");
+  assert.equal(tab.canvas.nonce, nonce, "switching subdirectories within the same repo must not reload canvas");
+
+  await focus("/home/dev/notes");
+  assert.equal(tab.canvas.canvasPath, "/home/dev/notes/.lightty/canvas.json");
+});
+
+test("canvas 3-way merge preserves MCP additions and local drag coordinates; writeCanvasFile uses CAS", async () => {
+  const { mergeCanvasDocuments } = await import("../canvas/types.ts");
+  const base = {
+    version: 1,
+    revision: 33,
+    updated_at: "2026-12-24T14:10:00Z",
+    viewport: { x: 0, y: 0, zoom: 1 },
+    ui: { selected_node_ids: [] },
+    nodes: [
+      { id: "prompt-cat", type: "prompt", title: "Prompt", position: { x: 147.9, y: 287.2 }, data: { text: "Draw a small kitten" }, status: "idle", error: null },
+      { id: "gen-cat", type: "generator", title: "Generator", position: { x: 520.5, y: 133.1 }, data: { provider: "mcp:demo-image" }, status: "done", error: null },
+      { id: "img-cat", type: "image", title: "cat.png", position: { x: 900, y: 133.1 }, data: { path: "/proj/.lightty/assets/cat.png" }, status: "done", error: null },
+    ],
+    edges: [
+      { id: "e-cat-1", source: "prompt-cat", source_handle: "text", target: "gen-cat", target_handle: "prompt" },
+      { id: "e-cat-2", source: "gen-cat", source_handle: "output", target: "img-cat", target_handle: "media" },
+    ],
+  };
+
+  // External MCP (pi) adds 3 dog nodes on top of base and generates up to revision 36
+  const remote = {
+    ...base,
+    revision: 36,
+    nodes: [
+      ...base.nodes,
+      { id: "prompt-2b978ec2", type: "prompt", title: "Puppy Prompt", position: { x: 80, y: 500 }, data: { text: "Draw a puppy" }, status: "idle", error: null },
+      { id: "generator-2f6cc6a0", type: "generator", title: "Generator", position: { x: 460, y: 500 }, data: { provider: "mcp:demo-image", model: "gpt-image-2" }, status: "done", error: null, output_paths: ["/proj/.lightty/assets/dog.png"] },
+      { id: "image-adff75fc", type: "image", title: "dog.png", position: { x: 840, y: 500 }, data: { path: "/proj/.lightty/assets/dog.png" }, status: "done", error: null },
+    ],
+    edges: [
+      ...base.edges,
+      { id: "e-dog-1", source: "prompt-2b978ec2", source_handle: "text", target: "generator-2f6cc6a0", target_handle: "prompt" },
+      { id: "e-dog-2", source: "generator-2f6cc6a0", source_handle: "output", target: "image-adff75fc", target_handle: "media" },
+    ],
+  };
+
+  // Frontend on stale snapshot only dragged the cat generator position, bumping revision to 34
+  const local = {
+    ...base,
+    revision: 34,
+    nodes: base.nodes.map((n) => (n.id === "gen-cat" ? { ...n, position: { x: 479.1, y: -191.1 } } : n)),
+  };
+
+  const merged = mergeCanvasDocuments(base, local, remote);
+  assert.equal(merged.revision, 37);
+  assert.equal(merged.nodes.length, 6);
+  assert.equal(merged.edges.length, 4);
+  const movedCat = merged.nodes.find((n) => n.id === "gen-cat");
+  assert.deepEqual(movedCat?.position, { x: 479.1, y: -191.1 });
+  assert.ok(merged.nodes.find((n) => n.id === "prompt-2b978ec2"));
+  assert.ok(merged.nodes.find((n) => n.id === "generator-2f6cc6a0"));
+  assert.ok(merged.nodes.find((n) => n.id === "image-adff75fc"));
+
+  // Verify writeCanvasFile uses force_overwrite: false and returns conflict: true on disk mismatch
+  const f = spacesFixture();
+  const ipc = window.__TAURI_INTERNALS__;
+  const orig = ipc.invoke;
+  let sawForceFalse = false;
+  ipc.invoke = async (cmd, args) => {
+    if (cmd === "helper_request" && args.request?.op === "stat_path" && args.request.path === "/workspace/.lightty") {
+      return {
+        result: "stat",
+        entry: { path: "/workspace/.lightty", name: ".lightty", kind: "directory", size: 0, mtime_ns: "1", readonly: false, is_hidden: true, symlink_target: null },
+      };
+    }
+    if (cmd === "helper_request" && args.request?.op === "write_text_file" && args.request.path === "/workspace/.lightty/canvas.json") {
+      sawForceFalse = args.request.force_overwrite === false && args.request.expected_mtime_ns === "100";
+      return { result: "error", kind: "write_conflict", current_size: 999, current_mtime_ns: "200" };
+    }
+    return orig(cmd, args);
+  };
+  const s = await f.connect();
+  const res = await s.writeCanvasFile("/workspace/.lightty/canvas.json", "{}", { size: 10, mtime_ns: "100" });
+  assert.equal(sawForceFalse, true);
+  assert.deepEqual(res, { ok: false, conflict: true });
+
+  // Concurrent canvas_run_node saving done+image while UI adds a video node must retain both additions and done status
+  const runBase = {
+    ...base,
+    revision: 47,
+    nodes: [
+      ...base.nodes,
+      { id: "generator-da6ae65c", type: "generator", title: "Puppy Gen", position: { x: 460, y: 500 }, data: { provider: "mcp:demo-image" }, status: "running", error: null },
+    ],
+  };
+  const uiAddedVideo = {
+    ...runBase,
+    revision: 48,
+    nodes: [
+      ...runBase.nodes,
+      { id: "video-5bed2b16", type: "video", title: "Video", position: { x: 100, y: 700 }, data: { path: "" }, status: "idle", error: null },
+    ],
+  };
+  const mcpFinishedRun = {
+    ...runBase,
+    revision: 48,
+    nodes: [
+      ...base.nodes,
+      { id: "generator-da6ae65c", type: "generator", title: "Puppy Gen", position: { x: 460, y: 500 }, data: { provider: "mcp:demo-image" }, status: "done", error: null, output_paths: ["/proj/.lightty/assets/dog2.png"] },
+      { id: "image-9c0868d6", type: "image", title: "dog2.png", position: { x: 840, y: 500 }, data: { path: "/proj/.lightty/assets/dog2.png" }, status: "done", error: null },
+    ],
+    edges: [
+      ...runBase.edges,
+      { id: "e-generator-da6ae65c-image-9c0868d6", source: "generator-da6ae65c", source_handle: "output", target: "image-9c0868d6", target_handle: "media" },
+    ],
+  };
+  const mergedRun = mergeCanvasDocuments(runBase, uiAddedVideo, mcpFinishedRun);
+  assert.equal(mergedRun.revision, 49);
+  assert.equal(mergedRun.nodes.find((n) => n.id === "generator-da6ae65c")?.status, "done");
+  assert.ok(mergedRun.nodes.find((n) => n.id === "video-5bed2b16"));
+  assert.ok(mergedRun.nodes.find((n) => n.id === "image-9c0868d6"));
+  assert.ok(mergedRun.edges.find((e) => e.id === "e-generator-da6ae65c-image-9c0868d6"));
+});
+
+test("Zh/En language toggle persists, re-projects tree labels, localizes prompts, and syncs usage URL", async () => {
+  const f = spacesFixture();
+  const ipc = window.__TAURI_INTERNALS__;
+  const orig = ipc.invoke;
+  ipc.invoke = async (cmd, args) => {
+    if (cmd === "create_usage_session") {
+      return { token: "tok123", url: "http://127.0.0.1:43210/usage/tok123/inspector.html" };
+    }
+    if (cmd === "revoke_usage_session") return null;
+    return orig(cmd, args);
+  };
+
+  const s = await f.connect();
+  assert.equal(s.lang, "en");
+  assert.equal(servicePreviewLabel("", s.lang), "Service Preview");
+
+  // Empty directory row starts in English
+  s.space.cache.set("/workspace", { status: "loaded", entries: [] });
+  s.space.rows = projectTree("/workspace", s.space.cache, s.space.expandedDirs, s.lang);
+  assert.equal(s.space.rows[0].message, "Empty folder");
+
+  // Switch to Chinese: persists, updates tree rows, validation messages, dialogs, and usage URL
+  s.toggleLang();
+  assert.equal(s.lang, "zh");
+  assert.equal(localStorage.getItem("lang"), "zh");
+  assert.equal(s.space.rows[0].message, "空目录");
+  assert.equal(servicePreviewLabel("", s.lang), "服务预览");
+  assert.throws(() => s.createRemote("-bad", "ssh"), /SSH/);
+  assert.throws(() => normalizeLocalServiceUrl("", "zh"), /5173/);
+
+  await s.openUsageDashboard();
+  assert.equal(
+    s.usageSession?.url,
+    "http://127.0.0.1:43210/usage/tok123/inspector.html?tz=local&altTz=UTC&lang=zh",
+  );
+
+  // Switch back to English and verify restoration
+  s.toggleLang();
+  assert.equal(s.lang, "en");
+  assert.equal(localStorage.getItem("lang"), "en");
+  assert.equal(s.space.rows[0].message, "Empty folder");
+  assert.equal(servicePreviewLabel("", s.lang), "Service Preview");
+
+  // Fresh store reads persisted preference from localStorage
+  localStorage.setItem("lang", "zh");
+  const s2 = new WorkspaceStore();
+  assert.equal(s2.lang, "zh");
+  s2.setLang("en");
+  assert.equal(s2.lang, "en");
+});
+
+test("RootTokenView cooldown matrix excludes unattributed unknown bucket while preserving hero token totals", async () => {
+  const els = new Map();
+  const makeStub = (id) => ({
+    id,
+    hidden: false,
+    textContent: "",
+    innerHTML: "",
+    value: "",
+    style: {},
+    dataset: {},
+    className: "",
+    classList: {
+      add() {},
+      remove() {},
+      toggle() {},
+      contains() { return false; },
+    },
+    setAttribute() {},
+    getAttribute() { return null; },
+    addEventListener() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 620, height: 240 }; },
+    closest() { return null; },
+  });
+  const prevDoc = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevWinAdd = globalThis.window?.addEventListener;
+  if (globalThis.window && !globalThis.window.addEventListener) {
+    globalThis.window.addEventListener = () => {};
+  }
+  globalThis.requestAnimationFrame = (fn) => { fn(0); return 1; };
+  globalThis.document = {
+    documentElement: { lang: "en", dataset: {} },
+    title: "",
+    getElementById(id) {
+      if (!els.has(id)) els.set(id, makeStub(id));
+      return els.get(id);
+    },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+  try {
+    const { RootTokenView } = await import("../../src-tauri/usage-web/root-tokens.js");
+    const nowSec = Math.floor(Date.now() / 1000);
+    const hourTs = nowSec - (nowSec % 3600);
+
+    RootTokenView.accept({
+      generatedAtUnix: nowSec,
+      scanDurationMs: 5,
+      agents: [
+        { agent: "codex", sessions: 1, files: 1 },
+        { agent: "agy", sessions: 1, files: 1 },
+      ],
+      timeline: [
+        {
+          ts: hourTs,
+          agent: "codex",
+          model: "gpt-5.4",
+          calls: 2,
+          usage: { inputTokens: 10000, cacheReadTokens: 8000, cacheWriteTokens: 0, outputTokens: 2000, thinkingTokens: 0, totalTokens: 12000 },
+        },
+        {
+          ts: hourTs,
+          agent: "agy",
+          model: "unknown",
+          calls: 1,
+          usage: { inputTokens: 2500, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 500, thinkingTokens: 0, totalTokens: 3000 },
+        },
+      ],
+      survival: [
+        { ts: hourTs, agent: "codex", model: "gpt-5.4", hits: [1, 0, 0, 0, 0, 0, 0], misses: [0, 0, 0, 0, 0, 0, 0] },
+        { ts: hourTs, agent: "agy", model: "unknown", hits: [0, 0, 0, 0, 0, 0, 0], misses: [1, 0, 0, 0, 0, 0, 0] },
+      ],
+    });
+
+    assert.equal(els.get("rtHeroVal").textContent, "15.0K");
+    const matrixHTML = els.get("rtCacheBody").innerHTML;
+    assert.match(matrixHTML, /codex::gpt-5\.4/);
+    assert.doesNotMatch(matrixHTML, /agy::unknown/);
+
+    // Boundary case: when a period has only unattributed legacy calls, show empty cooldown state instead of a fake "unknown" row
+    RootTokenView.accept({
+      generatedAtUnix: nowSec,
+      scanDurationMs: 3,
+      agents: [{ agent: "agy", sessions: 1, files: 1 }],
+      timeline: [
+        {
+          ts: hourTs,
+          agent: "agy",
+          model: "unknown",
+          calls: 1,
+          usage: { inputTokens: 2500, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 500, thinkingTokens: 0, totalTokens: 3000 },
+        },
+      ],
+      survival: [],
+    });
+    assert.equal(els.get("rtHeroVal").textContent, "3.0K");
+    assert.match(els.get("rtCacheBody").innerHTML, /rt-cache-empty/);
+    assert.doesNotMatch(els.get("rtCacheBody").innerHTML, /agy::unknown/);
+  } finally {
+    if (globalThis.window && prevWinAdd === undefined) delete globalThis.window.addEventListener;
+    globalThis.document = prevDoc;
+    globalThis.requestAnimationFrame = prevRaf;
+  }
+});
+
+test("AuditInspectorView renders ~/.claude audit with sing-box contact gate when disabled and full live egress when enabled", async () => {
+  const els = new Map();
+  const makeStub = (id) => {
+    const classes = new Set();
+    return {
+      id,
+      hidden: false,
+      textContent: "",
+      innerHTML: "",
+      title: "",
+      value: "",
+      offsetWidth: 160,
+      scrollTop: 0,
+      clientHeight: 400,
+      style: {},
+      dataset: {},
+      className: "",
+      classList: {
+        add(...xs) { xs.forEach((x) => classes.add(x)); },
+        remove(...xs) { xs.forEach((x) => classes.delete(x)); },
+        toggle(x, force) {
+          if (force === undefined) classes.has(x) ? classes.delete(x) : classes.add(x);
+          else if (force) classes.add(x);
+          else classes.delete(x);
+        },
+        replace(a, b) { classes.delete(a); classes.add(b); },
+        contains(x) { return classes.has(x); },
+      },
+      setAttribute() {},
+      getAttribute() { return null; },
+      addEventListener() {},
+      focus() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getBoundingClientRect() { return { left: 0, top: 0, width: 620, height: 240 }; },
+      closest() { return null; },
+    };
+  };
+  const prevDoc = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevWin = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  globalThis.requestAnimationFrame = (fn) => { fn(0); return 1; };
+  globalThis.window = {
+    __LIGHTTY_NO_AUTO_INIT__: true,
+    location: { search: "" },
+    addEventListener() {},
+    matchMedia() { return { matches: false, addEventListener() {} }; },
+    parent: null,
+  };
+  globalThis.fetch = async () => ({ ok: true, json: async () => ({ paramsPretty: "curl https://api.anthropic.com" }) });
+  globalThis.document = {
+    documentElement: { lang: "en", dataset: {} },
+    title: "",
+    getElementById(id) {
+      if (!els.has(id)) els.set(id, makeStub(id));
+      return els.get(id);
+    },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+
+  try {
+    const { AuditInspectorView } = await import("../../src-tauri/usage-web/inspector.js");
+    const ts = 1796083260;
+    const baseTool = {
+      id: "t1",
+      sessionId: "sess-1",
+      project: "~/work",
+      model: "claude-opus-4-6",
+      ts,
+      toolName: "Bash",
+      summary: "curl https://api.anthropic.com",
+      riskLevel: "low",
+      riskTags: ["network_cli"],
+      riskReasons: ["Used network CLI curl"],
+    };
+
+    // 1. Open-source default (singBoxEnabled: false): ~/.claude audits normally, isolation panel shows contact 1779596108
+    AuditInspectorView.setLang("en");
+    AuditInspectorView.accept({
+      scanDurationMs: 8,
+      overview: {
+        totalSessions: 1,
+        activeSessions: 1,
+        subagentSessions: 0,
+        totalModelCalls: 3,
+        totalToolCalls: 1,
+        totalTokens: 12000,
+        outputTokens: 2000,
+        thinkingPct: 10,
+        cacheHitPct: 80,
+        totalCostUsd: 42.5,
+        paybackRatio: 0,
+        paybackMonths: 0,
+        highRiskCount: 0,
+        mediumRiskCount: 0,
+        lowRiskCount: 1,
+        browserCallsCount: 0,
+        singBoxEnabled: false,
+        singBoxTotalConns: 0,
+        singBoxNonCompliantCount: 0,
+        singBoxAnthropicConns: 0,
+        singBoxBrowserConns: 0,
+        singBoxLastIface: "",
+      },
+      models: [{ model: "claude-opus-4-6", displayName: "Opus", totalCalls: 3, mainCalls: 3, subagentCalls: 0, sharePct: 100, outputTokens: 2000, thinkingTokens: 200, cacheReadTokens: 8000, cacheCreateTokens: 0, cacheHitPct: 80 }],
+      timeline: [{ ts, m: "claude-opus-4-6", o: 2000, t: 12000 }],
+      sessions: [{ id: "sess-1", project: "~/work", modelCalls: 3, toolCalls: 1, outputTokens: 2000, lastTs: ts, highRisks: 0, mediumRisks: 0 }],
+      toolCalls: [baseTool],
+      singBoxDomains: [],
+      singBoxWindows: [],
+      singBoxAlerts: [],
+    });
+
+    assert.equal(els.get("navToolsCount").textContent, "1");
+    assert.equal(els.get("ovTokens").textContent, "12.0K");
+    assert.equal(els.get("ovPayback").textContent, "$42.50");
+    assert.match(els.get("ovSafetySub").textContent, /1779596108/);
+    assert.equal(els.get("sbGate").hidden, false);
+    assert.equal(els.get("sbLive").hidden, true);
+    assert.match(els.get("sbGate").innerHTML, /sing-box/i);
+    assert.match(els.get("sbGate").innerHTML, /1779596108/);
+
+    await AuditInspectorView.selectTool(baseTool);
+    assert.match(els.get("dSingBoxList").innerHTML, /1779596108/);
+
+    // Switch to Chinese: contact notice and gate copy localize cleanly
+    AuditInspectorView.setLang("zh");
+    assert.match(els.get("sbGate").innerHTML, /隔离环境/);
+    assert.match(els.get("sbGate").innerHTML, /1779596108/);
+    assert.match(els.get("ovSafetySub").textContent, /1779596108/);
+
+    // 2. Configured isolation environment (singBoxEnabled: true): gate hides, live egress & correlation render normally
+    AuditInspectorView.setLang("en");
+    AuditInspectorView.accept({
+      scanDurationMs: 12,
+      overview: {
+        totalSessions: 1,
+        activeSessions: 1,
+        subagentSessions: 0,
+        totalModelCalls: 3,
+        totalToolCalls: 1,
+        totalTokens: 12000,
+        outputTokens: 2000,
+        thinkingPct: 10,
+        cacheHitPct: 80,
+        totalCostUsd: 42.5,
+        paybackRatio: 2.1,
+        paybackMonths: 1,
+        highRiskCount: 1,
+        mediumRiskCount: 0,
+        lowRiskCount: 1,
+        browserCallsCount: 1,
+        singBoxEnabled: true,
+        singBoxTotalConns: 2,
+        singBoxNonCompliantCount: 1,
+        singBoxAnthropicConns: 1,
+        singBoxBrowserConns: 0,
+        singBoxLastIface: "eth0",
+      },
+      models: [],
+      timeline: [{ ts, m: "claude-opus-4-6", o: 2000, t: 12000 }],
+      sessions: [{ id: "sess-1", project: "~/work", modelCalls: 3, toolCalls: 1, outputTokens: 2000, lastTs: ts, highRisks: 0, mediumRisks: 0 }],
+      toolCalls: [baseTool],
+      singBoxDomains: [
+        { host: "api.anthropic.com", outbound: "hysteria2[isolated]", category: "anthropic", count: 1, lastTs: ts + 5, isNonCompliant: false },
+        { host: "leak.example.com", outbound: "direct[direct]", category: "other", count: 1, lastTs: ts + 8, isNonCompliant: true },
+      ],
+      singBoxWindows: [
+        { firstTs: ts + 2, lastTs: ts + 6, outbound: "hysteria2[isolated]", host: "api.anthropic.com", category: "anthropic", count: 1, isNonCompliant: false },
+      ],
+      singBoxAlerts: [
+        { ts: ts + 8, level: "CRITICAL", kind: "non_compliant_outbound", message: "Non-compliant outbound -> leak.example.com:443" },
+      ],
+    });
+
+    assert.equal(els.get("sbGate").hidden, true);
+    assert.equal(els.get("sbLive").hidden, false);
+    assert.equal(els.get("navSbCount").textContent, "2");
+    assert.match(els.get("sbDomainTbody").innerHTML, /api\.anthropic\.com/);
+    assert.match(els.get("sbDomainTbody").innerHTML, /leak\.example\.com/);
+    assert.match(els.get("sbAlertsList").innerHTML, /non_compliant_outbound/);
+    assert.equal(els.get("ovPayback").textContent, "2.1x");
+
+    await AuditInspectorView.selectTool(baseTool);
+    assert.match(els.get("dSingBoxList").innerHTML, /api\.anthropic\.com/);
+    assert.doesNotMatch(els.get("dSingBoxList").innerHTML, /1779596108/);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.window = prevWin;
+    globalThis.fetch = prevFetch;
   }
 });

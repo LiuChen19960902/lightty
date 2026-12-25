@@ -73,7 +73,8 @@ jobs:
         run: |
           mkdir -p release-assets
           cp dist-win/lightty.exe release-assets/lightty-x86_64-windows-portable.exe
-          (cd release-assets && sha256sum lightty-x86_64-windows-portable.exe > SHA256SUMS.txt)
+          cp dist-linux/lightty-canvas-mcp release-assets/lightty-canvas-mcp-x86_64-linux-musl
+          (cd release-assets && sha256sum lightty-x86_64-windows-portable.exe lightty-canvas-mcp-x86_64-linux-musl > SHA256SUMS.txt)
           cat release-assets/SHA256SUMS.txt
 
       - name: Upload build artifact
@@ -89,4 +90,5 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/lightty-x86_64-windows-portable.exe
+            release-assets/lightty-canvas-mcp-x86_64-linux-musl
             release-assets/SHA256SUMS.txt

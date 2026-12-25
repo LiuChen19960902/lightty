@@ -1,4 +1,4 @@
-/// 内嵌的用量与审计看板前端静态资源（编译期打包进 lightty.exe，无外部文件依赖）。
+/// Embedded static frontend assets for the usage and audit dashboard (compiled into lightty.exe with no external file dependencies).
 pub fn get(rel_path: &str) -> Option<(&'static [u8], &'static str)> {
     match rel_path {
         "" | "index.html" | "inspector.html" => Some((
@@ -27,6 +27,10 @@ pub fn get(rel_path: &str) -> Option<(&'static [u8], &'static str)> {
         )),
         "shared/tz.js" => Some((
             include_bytes!("../usage-web/shared/tz.js"),
+            "text/javascript; charset=utf-8",
+        )),
+        "shared/i18n.js" => Some((
+            include_bytes!("../usage-web/shared/i18n.js"),
             "text/javascript; charset=utf-8",
         )),
         "shared/motion.js" => Some((

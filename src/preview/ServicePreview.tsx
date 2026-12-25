@@ -6,6 +6,7 @@ import type { Tab } from "../types/domain";
 
 export function ServicePreview({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
   const service = tab.service!;
+  const { t } = store;
   const [draft, setDraft] = useState(service.url);
   const [error, setError] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -40,21 +41,21 @@ export function ServicePreview({ store, tab }: { store: WorkspaceStore; tab: Tab
           className="service-url-input"
           type="text"
           spellCheck={false}
-          aria-label="本地服务地址或端口"
-          placeholder="输入端口或地址，如 5173 或 localhost:3000"
+          aria-label={t.serviceUrlAria}
+          placeholder={t.serviceUrlPlaceholder}
           value={draft}
           onChange={(e) => {
             setDraft(e.target.value);
             if (error) setError("");
           }}
         />
-        <button type="submit" title="打开本地服务" aria-label="打开本地服务">
+        <button type="submit" title={t.openLocalService} aria-label={t.openLocalService}>
           <ArrowRight />
         </button>
         <button
           type="button"
-          title="刷新服务页面"
-          aria-label="刷新服务页面"
+          title={t.reloadServicePage}
+          aria-label={t.reloadServicePage}
           disabled={!service.url}
           onClick={() => store.reloadServicePreview(tab)}
         >
@@ -62,8 +63,8 @@ export function ServicePreview({ store, tab }: { store: WorkspaceStore; tab: Tab
         </button>
         <button
           type="button"
-          title="在系统默认浏览器中打开"
-          aria-label="在系统默认浏览器中打开"
+          title={t.openInDefaultBrowser}
+          aria-label={t.openInDefaultBrowser}
           disabled={!service.url}
           onClick={() => store.run(invoke("open_external_url", { url: service.url }))}
         >
@@ -79,32 +80,41 @@ export function ServicePreview({ store, tab }: { store: WorkspaceStore; tab: Tab
       {service.url ? (
         <iframe
           key={`${tab.id}:${service.url}:${service.nonce}`}
-          title={`本地服务预览 · ${servicePreviewLabel(service.url)}`}
+          title={t.serviceIframeTitle(servicePreviewLabel(service.url, store.lang))}
           sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-downloads"
           src={service.url}
         />
       ) : (
         <div className="empty service-empty">
           <Globe />
-          <strong>本地服务预览</strong>
+          <strong>{t.localServicePreview}</strong>
           <span>
-            输入本机端口号（如 <code>5173</code>、<code>3000/docs</code>）或{" "}
-            <code>http://localhost:8000</code>，也可以在终端按 <code>Ctrl+左键</code> 点击本地链接直接在此打开。
+            {t.serviceEmptyPrefix}
+            <code>5173</code>
+            {t.serviceEmptyOr1}
+            <code>3000/docs</code>
+            {t.serviceEmptyOr2}
+            <code>http://localhost:8000</code>
+            {t.serviceEmptyOr3}
+            <code>Ctrl+click</code>
+            {t.serviceEmptySuffix}
           </span>
           {store.recentServiceUrls.length > 0 && (
             <div className="service-recent">
-              <small>最近访问</small>
+              <small>{t.recent}</small>
               <div>
                 {store.recentServiceUrls.map((url) => (
                   <button key={url} type="button" title={url} onClick={() => open(url)}>
-                    {servicePreviewLabel(url)}
+                    {servicePreviewLabel(url, store.lang)}
                   </button>
                 ))}
               </div>
             </div>
           )}
           <small className="service-hint">
-            若服务返回 <code>X-Frame-Options</code> 禁止内嵌，可点击右上角在系统浏览器打开。
+            {t.serviceFrameHintPrefix}
+            <code>X-Frame-Options</code>
+            {t.serviceFrameHintSuffix}
           </small>
         </div>
       )}

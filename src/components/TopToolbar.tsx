@@ -12,14 +12,33 @@ import {
   SquareTerminal,
   Star,
   Sun,
+  Workflow,
   X,
 } from "lucide-react";
 import { basename, type WorkspaceStore } from "../state/workspaceStore";
 
-export function ThemeSwitch({ store }: { store: WorkspaceStore }) {
+export function LangSwitch({ store }: { store: WorkspaceStore }) {
+  const { t, lang } = store;
+  const label = lang === "zh" ? t.switchToEnglish : t.switchToChinese;
   return (
     <button
-      title={store.dark ? "浅色模式" : "深色模式"}
+      className="lang-switch"
+      title={label}
+      aria-label={label}
+      onClick={() => store.toggleLang()}
+    >
+      <span className={lang === "en" ? "is-active" : undefined}>EN</span>
+      <span className="lang-sep">/</span>
+      <span className={lang === "zh" ? "is-active" : undefined}>中</span>
+    </button>
+  );
+}
+
+export function ThemeSwitch({ store }: { store: WorkspaceStore }) {
+  const { t } = store;
+  return (
+    <button
+      title={store.dark ? t.lightMode : t.darkMode}
       onClick={() => {
         store.dark = !store.dark;
         localStorage.setItem("theme", store.dark ? "dark" : "light");
@@ -33,7 +52,7 @@ export function ThemeSwitch({ store }: { store: WorkspaceStore }) {
 
 export function TopToolbar({ store }: { store: WorkspaceStore }) {
   const strip = useRef<HTMLDivElement>(null);
-  const { space } = store;
+  const { space, t } = store;
   useLayoutEffect(() => {
     strip.current
       ?.querySelector('[aria-selected="true"]')
@@ -46,7 +65,7 @@ export function TopToolbar({ store }: { store: WorkspaceStore }) {
         className="spaces-strip"
         ref={strip}
         role="tablist"
-        aria-label="项目空间"
+        aria-label={t.projectSpaces}
         onWheel={(e) => {
           e.currentTarget.scrollLeft += e.deltaY;
         }}
@@ -76,20 +95,20 @@ export function TopToolbar({ store }: { store: WorkspaceStore }) {
                       : project.remote.host}
                   </small>
                 )}
-                {project.tabs.some((t) => t.isDirty) && <i aria-label="有未保存文件" />}
+                {project.tabs.some((tab) => tab.isDirty) && <i aria-label={t.unsavedFiles} />}
               </button>
               {active && (
                 <>
                   <button
-                    title="重命名项目"
-                    aria-label="重命名项目"
+                    title={t.renameProject}
+                    aria-label={t.renameProject}
                     onClick={() => store.run(store.renameSpace())}
                   >
                     <Pencil />
                   </button>
                   <button
-                    title={store.spaces.length === 1 ? "保留至少一个项目" : "关闭项目"}
-                    aria-label="关闭项目"
+                    title={store.spaces.length === 1 ? t.keepAtLeastOneProject : t.closeProject}
+                    aria-label={t.closeProject}
                     disabled={store.spaces.length === 1}
                     onClick={() => store.run(store.closeSpace())}
                   >
@@ -103,67 +122,79 @@ export function TopToolbar({ store }: { store: WorkspaceStore }) {
       </div>
       <button
         className="add-space"
-        title="新建项目"
+        title={t.newProject}
         onClick={() => {
           store.projectDialog = true;
           store.changed();
         }}
       >
         <Plus />
-        新建项目
+        {t.newProject}
       </button>
       <button
         className="remote-action"
-        title="连接 SSH / Mosh 主机"
+        title={t.connectSshMoshHost}
         onClick={() => {
           store.remoteDialog = true;
           store.changed();
         }}
       >
         <Network />
-        远程主机
+        {t.remoteHost}
       </button>
       <button
         className={"usage-action" + (store.usageOpen ? " is-active" : "")}
         aria-pressed={store.usageOpen}
-        title={store.usageOpen ? "返回项目工作区" : "打开 AI Agent 用量与行为审计看板"}
+        title={store.usageOpen ? t.backToWorkspace : t.openUsageDashboardTitle}
         onClick={() => store.run(store.toggleUsageDashboard())}
       >
         <BarChart3 />
-        <span>用量看板</span>
+        <span>{t.usage}</span>
       </button>
       {space.tabs.length > 0 && space.inspectorCollapsed && (
-        <button className="restore-dock" title="展开编辑与预览" onClick={() => store.toggleInspector()}>
+        <button className="restore-dock" title={t.expandEditorAndPreview} onClick={() => store.toggleInspector()}>
           <PanelRightOpen />
           <span>{space.tabs.length}</span>
-          {space.tabs.some((tab) => tab.isDirty) && <i aria-label="有未保存文件" />}
+          {space.tabs.some((tab) => tab.isDirty) && <i aria-label={t.unsavedFiles} />}
         </button>
       )}
+      <button
+        className={"service-action" + (store.active?.canvas && store.inspectorOpen ? " is-active" : "")}
+        title={t.openCanvasTitle}
+        onClick={() => {
+          store.closeUsageDashboard();
+          store.openCanvas();
+        }}
+      >
+        <Workflow />
+        <span>{t.canvas}</span>
+      </button>
       {!space.remote && (
         <button
           className="service-action"
-          title="预览本地运行中的 Web 服务 (localhost / 127.0.0.1)"
+          title={t.previewLocalServiceTitle}
           onClick={() => {
             store.closeUsageDashboard();
             store.openServicePreview();
           }}
         >
           <Globe />
-          <span>服务预览</span>
+          <span>{t.servicePreview}</span>
         </button>
       )}
       <button
         className="launch"
-        title={"在外部 Windows Terminal 中打开 " + store.targetDir}
+        title={t.openExternalTerminalTitle(store.targetDir)}
         onClick={() => store.run(store.externalTerminal())}
       >
         <SquareTerminal />
-        <span>外部终端</span>
+        <span>{t.externalTerminal}</span>
       </button>
 
+      <LangSwitch store={store} />
       <ThemeSwitch store={store} />
       <button
-        title="切换项目树 (Ctrl+Shift+B)"
+        title={t.toggleProjectTree}
         aria-expanded={!space.sidebarCollapsed}
         onClick={() => store.toggleSidebar()}
       >
@@ -194,7 +225,7 @@ export function Bookmarks({
     : [...new Set([...(customRoot ? [customRoot] : []), home, "/", ...stars])];
   if (!paths.length) return null;
   return (
-    <nav className="bookmarks" aria-label="快捷路径">
+    <nav className="bookmarks" aria-label={store.t.quickPaths}>
       {paths.map((path) => (
         <button
           key={path}

@@ -36,6 +36,7 @@ impl Client {
     fn new() -> Self {
         let mut cmd = Command::new(BIN);
         cmd.env("HERDR_CONFIG_PATH", "/nonexistent/lightty-test/config.toml");
+        cmd.env("LIGHTTY_CONFIG_PATH", "/nonexistent/lightty-test/config.json");
         Self::start(cmd)
     }
 
@@ -73,7 +74,7 @@ impl Client {
     }
 
     fn receive(&self) -> Frame {
-        self.frames.recv_timeout(WAIT).expect("等待助手超时")
+        self.frames.recv_timeout(WAIT).expect("timed out waiting for helper")
     }
 
     fn response(&self, id: u32) -> HelperResponse {
@@ -125,7 +126,7 @@ impl Client {
             }
             assert!(
                 start.elapsed() < Duration::from_millis(100),
-                "stdin EOF 后进程没有及时退出"
+                "process did not exit promptly after stdin EOF"
             );
             thread::sleep(Duration::from_millis(1));
         }
@@ -168,6 +169,8 @@ fn preview(root: &Path, relative: &str) -> HelperRequest {
     OpenPreviewStream {
         preview_root: guest(root),
         relative_path: relative.into(),
+        offset: 0,
+        max_bytes: None,
     }
 }
 
@@ -457,7 +460,7 @@ fn classifies_binary_lossy_and_oversized_before_loading() {
 fn multi_frame_text_is_saved_and_loaded_exactly() {
     let dir = temp();
     let path = dir.path().join("big");
-    let text = "中文\n".repeat(90_000);
+    let text = "\u{20AC}\u{20AC}\n".repeat(90_000);
     let mut h = Client::new();
     assert!(matches!(
         h.call(write(&path, &text, LineEnding::Lf, false, None, false)),
@@ -722,7 +725,7 @@ fn nonrecursive_watches_debounce_and_reconcile() {
     assert!(last.elapsed() >= Duration::from_millis(145));
     assert_eq!((frame.kind, frame.req_id), (FrameKind::PushEvent, 0));
     let HelperEvent::FsChanged { dirs, paths } = frame.decode().unwrap() else {
-        panic!("预期文件变更事件")
+        panic!("expected file change event")
     };
     assert_eq!(dirs, [guest(p)]);
     assert_eq!(paths, [guest(p.join("one")), guest(p.join("two"))]);
@@ -752,7 +755,7 @@ fn deleted_directory_does_not_block_other_watches() {
     let file = live.join("updated");
     fs::write(&file, "ok").unwrap();
     let HelperEvent::FsChanged { dirs, paths } = h.receive().decode().unwrap() else {
-        panic!("预期文件变更事件")
+        panic!("expected file change event")
     };
     assert_eq!(dirs, [guest(live)]);
     assert_eq!(paths, [guest(file)]);
@@ -775,7 +778,7 @@ fn watch_cap_counts_unique_directories_only() {
     fs::write(paths[256].join("extra"), "skip").unwrap();
     let frame = h.receive();
     let HelperEvent::FsChanged { dirs, paths: files } = frame.decode().unwrap() else {
-        panic!("预期文件变更事件")
+        panic!("expected file change event")
     };
     assert_eq!(dirs, [guest(&paths[255])]);
     assert_eq!(files, [guest(paths[255].join("last"))]);
@@ -853,7 +856,7 @@ impl Client {
             xpixel: 840,
             ypixel: 520,
         }) else {
-            panic!("未创建终端")
+            panic!("terminal was not spawned")
         };
         assert_ne!(pty_id, 0);
         assert_eq!(cwd, guest(dir));
@@ -878,7 +881,7 @@ impl Client {
                 .recv_timeout(WAIT.saturating_sub(start.elapsed()))
                 .unwrap_or_else(|_| {
                     panic!(
-                        "未收到 {marker}，输出为 {:?}",
+                        "did not receive {marker}, output was {:?}",
                         String::from_utf8_lossy(&output)
                     )
                 });
@@ -916,41 +919,18 @@ fn alive(pid: u32) -> bool {
 #[test]
 fn cwd_change_after_silent_cd_then_no_idle_polling() {
     let dir = temp();
-    let dest = dir.path().join("项目 A");
+    let dest = dir.path().join("caf\u{00E9} A");
     fs::create_dir(&dest).unwrap();
-    let mut cmd = Command::new(BIN);
-    cmd.env("HERDR_CONFIG_PATH", "/nonexistent/lightty-test/config.toml")
-        .env("HOME", dir.path());
-    let mut h = Client::start(cmd);
+    let mut h = Client::new();
     let (id, _) = h.spawn_pty(dir.path());
-    // 先等待登录 Shell 启动完成，避免 CI 共享主机上 profile 初始化拖慢首次命令超出 150ms 尾沿复查窗口。
-    h.input(id, b"unset HISTFILE; stty -echo; printf 'Ready%s\\n' Shell\n");
-    let mut boot = Vec::new();
-    let boot_deadline = Instant::now() + WAIT;
-    while !String::from_utf8_lossy(&boot).contains("ReadyShell") {
-        let frame = h
-            .frames
-            .recv_timeout(boot_deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
-        assert_eq!((frame.kind, frame.req_id), (FrameKind::PtyData, id));
-        boot.extend(frame.payload);
-    }
-    h.input(
-        id,
-        "printf 'Start%s\\n' Here; sleep 0.05; cd '项目 A'; read -r done\n".as_bytes(),
-    );
+    h.input(id, "unset HISTFILE; stty -echo; printf 'Start%s\\n' Here; sleep 0.05; cd 'caf\u{00E9} A'; read -r done\n".as_bytes());
     let mut output = Vec::new();
     let deadline = Instant::now() + WAIT;
     loop {
         let frame = h
             .frames
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap_or_else(|e| {
-                panic!(
-                    "等待 PtyCwdChanged 失败: {e:?}, 已收到输出: {:?}",
-                    String::from_utf8_lossy(&output)
-                )
-            });
+            .unwrap();
         if frame.kind == FrameKind::PushEvent {
             assert_eq!(
                 frame.decode::<HelperEvent>().unwrap(),
@@ -965,7 +945,7 @@ fn cwd_change_after_silent_cd_then_no_idle_polling() {
         output.extend(frame.payload);
     }
     assert!(String::from_utf8_lossy(&output).contains("StartHere"));
-    // 主线程阻塞在 poll 时，跨过多个节流周期也不会新增主动上下文切换。
+    // While the main thread blocks in poll, no voluntary context switches should accumulate across throttle intervals.
     let sleeps = || {
         let status = fs::read_to_string(format!("/proc/{}/status", h.child.id())).unwrap();
         status
@@ -1101,13 +1081,13 @@ fn zero_credit_blocks_only_output_and_ctrl_c_interrupts_the_foreground_job() {
     }
     assert!(!dir.path().join("interrupted").exists());
     h.input(id, b"\x03");
-    // 不补窗口，直接检查前台作业是否已经被终止。
+    // Without refilling the window, verify that the foreground job was terminated.
     h.input(id, b"echo stopped > interrupted\n");
     let start = Instant::now();
     while !dir.path().join("interrupted").exists() {
         assert!(
             start.elapsed() < Duration::from_secs(1),
-            "零窗口阻塞了 Ctrl+C"
+            "zero credit window blocked Ctrl+C"
         );
         thread::sleep(Duration::from_millis(5));
     }
@@ -1170,7 +1150,7 @@ fn exited_job_keeps_its_uncredited_tail_without_a_zombie() {
     }
     let start = Instant::now();
     while alive(pid) {
-        assert!(start.elapsed() < WAIT, "未回收已退出的终端进程");
+        assert!(start.elapsed() < WAIT, "exited terminal process was not reaped");
         thread::sleep(Duration::from_millis(2));
     }
     assert!(h.frames.recv_timeout(Duration::from_millis(25)).is_err());
@@ -1208,7 +1188,7 @@ fn eof_during_a_foreground_job_reaps_both_processes() {
     h.close();
     assert!(
         !alive(pid) && !alive(job),
-        "终端关闭后仍存在 Shell 或前台作业"
+        "shell or foreground job remained alive after terminal close"
     );
 }
 
@@ -1287,7 +1267,7 @@ fn stage_temp_file_writes_private_image_and_rejects_bad_extensions() {
         ext: "PNG".into(),
         data: payload.clone(),
     }) else {
-        panic!("预期返回暂存图片路径");
+        panic!("expected staged image path");
     };
     assert!(path.as_str().ends_with(".png"), "{}", path.as_str());
     let saved = fs::read(path.as_ref()).unwrap();
@@ -1314,8 +1294,8 @@ fn usage_rpc_isolated_roundtrip_and_large_attachment() {
     let usage_dir = dir.path().join("usage-store");
     let fake_home = dir.path().join("home");
     let pi_dir = fake_home.join(".pi/agent/sessions");
-    let claude_dir = dir.path().join("claude-sessions");
-    let proj_dir = claude_dir.join("projects/-home-dev-work");
+    let claude_dir = dir.path().join("claude-data");
+    let proj_dir = claude_dir.join("projects/-home-demo-work");
     fs::create_dir_all(&pi_dir).unwrap();
     fs::create_dir_all(&proj_dir).unwrap();
 
@@ -1326,46 +1306,56 @@ fn usage_rpc_isolated_roundtrip_and_large_attachment() {
     .unwrap();
     fs::write(
         proj_dir.join("sess.jsonl"),
-        r#"{"type":"assistant","timestamp":"2026-12-01T00:00:00Z","sessionId":"sess","cwd":"/home/dev/work","message":{"id":"m1","model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo hello-usage-token"}}]}}"#.to_owned() + "\n",
+        r#"{"type":"assistant","timestamp":"2026-12-01T00:00:00Z","sessionId":"sess","cwd":"/home/demo/work","message":{"id":"m1","model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"echo hello-usage-token"}}]}}"#.to_owned() + "\n",
+    )
+    .unwrap();
+    let sb_log = dir.path().join("sing-box.log");
+    fs::write(
+        &sb_log,
+        "-0700 2026-12-01 00:00:01 INFO [1 0ms] outbound/hysteria2[isolated-proxy]: outbound connection to api.anthropic.com:443\n",
     )
     .unwrap();
 
     let mut cmd = Command::new(BIN);
     cmd.env("HERDR_CONFIG_PATH", "/nonexistent/lightty-test/config.toml")
+        .env("LIGHTTY_CONFIG_PATH", "/nonexistent/lightty-test/config.json")
         .env("HOME", &fake_home)
         .env("LIGHTTY_USAGE_DIR", &usage_dir)
-        .env("LIGHTTY_CLAUDE_DIR", &claude_dir);
+        .env("LIGHTTY_CLAUDE_DIR", &claude_dir)
+        .env("LIGHTTY_SINGBOX_LOG", &sb_log)
+        .env("LIGHTTY_SINGBOX_EXPECTED_TAG", "isolated-proxy");
     let mut h = Client::start(cmd);
 
     let JsonPayload { json: audit_json } = h.call(UsageAuditSummary {
         force_refresh: true,
     }) else {
-        panic!("预期返回审计摘要 JSON");
+        panic!("expected audit summary JSON");
     };
     assert!(audit_json.contains("\"totalModelCalls\":1"), "{audit_json}");
-    assert!(audit_json.contains("\"totalToolCalls\":1"), "{audit_json}");
+    assert!(audit_json.contains("\"singBoxEnabled\":true"), "{audit_json}");
+    assert!(audit_json.contains("\"singBoxTotalConns\":1"), "{audit_json}");
 
     let JsonPayload { json: detail_json } = h.call(UsageAuditToolDetail { id: "t1".into() }) else {
-        panic!("预期返回工具详情 JSON");
+        panic!("expected tool detail JSON");
     };
     assert!(detail_json.contains("hello-usage-token"), "{detail_json}");
 
     let JsonPayload { json: search_json } = h.call(UsageAuditSearch {
         query: "hello-usage-token".into(),
     }) else {
-        panic!("预期返回搜索 ID JSON");
+        panic!("expected search IDs JSON");
     };
     assert_eq!(search_json, r#"["t1"]"#);
 
     let JsonPayload { json: root_json } = h.call(UsageRootTokens {
         force_refresh: true,
     }) else {
-        panic!("预期返回多 Agent Token JSON");
+        panic!("expected Root Token JSON");
     };
     assert!(root_json.contains("\"totalCalls\":1"), "{root_json}");
     assert!(root_json.contains("\"totalTokens\":175"), "{root_json}");
 
     assert!(usage_dir.join("audit-store.json").is_file());
-    assert!(usage_dir.join("agent-tokens-store.json").is_file());
+    assert!(usage_dir.join("root-token-store.json").is_file());
     h.close();
 }

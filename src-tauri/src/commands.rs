@@ -55,7 +55,7 @@ impl Backend {
         }
         match self.remotes.lock().await.get(target) {
             Some(Remote::Ready(client, _)) => Ok(client.clone()),
-            _ => Err("远程目录未连接".into()),
+            _ => Err("Remote directory is not connected".into()),
         }
     }
 
@@ -71,30 +71,30 @@ impl Backend {
         {
             let active = self.active.lock().await;
             if active.as_ref().is_none_or(|c| c.distro != distro) {
-                return Err("请先连接本地发行版".into());
+                return Err("Connect to a local distro first".into());
             }
             let mut remotes = self.remotes.lock().await;
             match remotes.get(&target) {
                 Some(Remote::Ready(_, info)) => return Ok(info.clone()),
-                Some(Remote::Connecting(_)) => return Err("远程目录正在连接".into()),
+                Some(Remote::Connecting(_)) => return Err("Remote directory is already connecting".into()),
                 None => {
                     remotes.insert(target.clone(), Remote::Connecting(cancel));
                 }
             }
         }
-        // SSH 握手期间不能占用本地 PTY 的锁。关闭空间或切换发行版时取消尚未完成的握手。
+        // Do not hold the local PTY lock during SSH handshake. Cancel pending handshakes if the space closes or distro switches.
         let connect = async {
             let client = Arc::new(start.await.map_err(message)?);
             match client.request(HelperRequest::GetEnvInfo).await {
                 Ok(HelperResponse::EnvInfo(info)) => Ok((client, info)),
                 reply => {
                     let _ = client.shutdown().await;
-                    Err(format!("无法读取远端环境：{reply:?}"))
+                    Err(format!("Failed to read remote environment: {reply:?}"))
                 }
             }
         };
         let result = tokio::select! {
-            _ = &mut cancelled => return Err("连接已取消".into()),
+            _ = &mut cancelled => return Err("Connection cancelled".into()),
             result = connect => result,
         };
         let mut remotes = self.remotes.lock().await;
@@ -106,7 +106,7 @@ impl Backend {
             if let Ok((client, _)) = result {
                 let _ = client.shutdown().await;
             }
-            return Err("连接已取消".into());
+            return Err("Connection cancelled".into());
         }
         remotes.remove(&target);
         let (client, info) = result?;
@@ -154,7 +154,7 @@ impl Backend {
             .as_ref()
             .filter(|c| c.distro == distro)
             .cloned()
-            .ok_or_else(|| "发行版未连接或已经切换".into())
+            .ok_or_else(|| "Distro is not connected or has switched".into())
     }
 
     async fn stop(&self, active: &mut Option<Arc<HelperClient>>) -> io::Result<()> {
@@ -185,7 +185,7 @@ impl Backend {
             }
             result => {
                 client.shutdown().await?;
-                Err(io::Error::other(format!("无法读取发行版环境：{result:?}")))
+                Err(io::Error::other(format!("Failed to read distro environment: {result:?}")))
             }
         }
     }
@@ -193,7 +193,7 @@ impl Backend {
     pub async fn shutdown(&self) {
         self.preview.shutdown();
         if let Err(e) = self.disconnect().await {
-            eprintln!("断开助手失败：{e}");
+            eprintln!("Failed to disconnect helper: {e}");
         }
     }
 }
@@ -345,21 +345,21 @@ pub async fn pty_spawn(
 #[tauri::command]
 pub async fn pty_write(state: State<'_, Backend>, request: Request<'_>) -> Result<(), String> {
     let InvokeBody::Raw(data) = request.body() else {
-        return Err("终端输入需要二进制请求体".into());
+        return Err("Terminal input requires a binary request body".into());
     };
     let header = |name: &str| {
         request
             .headers()
             .get(name)
             .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| format!("缺少请求头 {name}"))
+            .ok_or_else(|| format!("Missing request header {name}"))
     };
     let distro = percent_encoding::percent_decode_str(header("x-wsl-distro")?)
         .decode_utf8()
-        .map_err(|_| "发行版名称编码无效")?;
+        .map_err(|_| "Invalid distro name encoding")?;
     let id = header("x-wsl-pty")?
         .parse::<NonZeroU32>()
-        .map_err(|_| "终端编号无效")?;
+        .map_err(|_| "Invalid terminal ID")?;
     state
         .local(&distro)
         .await?
@@ -512,8 +512,8 @@ async fn stage_image(
         .map_err(message)?
     {
         HelperResponse::TempFileStaged { path } => Ok(path.as_str().to_owned()),
-        HelperResponse::Error(err) => Err(format!("暂存图片失败：{err:?}")),
-        other => Err(format!("无效的图片暂存响应：{other:?}")),
+        HelperResponse::Error(err) => Err(format!("Failed to stage image: {err:?}")),
+        other => Err(format!("Invalid image staging response: {other:?}")),
     }
 }
 
@@ -578,6 +578,71 @@ pub fn notify_terminal(window: tauri::WebviewWindow, play_sound: bool) {
     host_bridge::notify_attention(&window, play_sound);
 }
 
+// Resolve only from explicit env var, PATH, or ~/.local/bin; never fall back to scripts inside an opened project to avoid executing untrusted repo code.
+const CANVAS_RUN_SCRIPT: &str = r#"set -eu
+BIN="${LIGHTTY_CANVAS_MCP_BIN:-}"
+if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+  BIN=$(command -v lightty-canvas-mcp 2>/dev/null || true)
+fi
+if [ -z "$BIN" ] && [ -x "$HOME/.local/bin/lightty-canvas-mcp" ]; then
+  BIN="$HOME/.local/bin/lightty-canvas-mcp"
+fi
+if [ -z "$BIN" ]; then
+  echo "lightty-canvas-mcp executable not found. Add lightty-canvas-mcp to PATH, place it in ~/.local/bin/, or set LIGHTTY_CANVAS_MCP_BIN" >&2
+  exit 127
+fi
+exec "$BIN" run-node --project "$1" --node "$2"
+"#;
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn run_canvas_node(
+    state: State<'_, Backend>,
+    distro: String,
+    project_root: GuestPosixPath,
+    node_id: String,
+) -> Result<String, String> {
+    let node_id = node_id.trim();
+    if node_id.is_empty()
+        || node_id.len() > 128
+        || !node_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return Err("Invalid canvas node ID".into());
+    }
+    // Reuse the active local WSL session check; never auto-wake a stopped distro.
+    state.local(&distro).await?;
+    let mut cmd = distro_discovery::hidden_wsl();
+    cmd.args([
+        "-d",
+        &distro,
+        "--exec",
+        "/bin/sh",
+        "-c",
+        CANVAS_RUN_SCRIPT,
+        "sh",
+        project_root.as_str(),
+        node_id,
+    ]);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(330), cmd.output())
+        .await
+        .map_err(|_| "Canvas node execution timed out (>330s); subprocess aborted".to_owned())?
+        .map_err(message)?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("Node execution failed (exit code {:?})", output.status.code())
+        })
+    }
+}
+
 #[cfg(all(test, unix))]
 #[tokio::test]
 async fn switch_stops_previous_process_before_new_handshake() {
@@ -587,7 +652,7 @@ async fn switch_stops_previous_process_before_new_handshake() {
         .switch(async { Ok(local(|_| {}).await) })
         .await
         .unwrap();
-    let first = state.client("Ubuntu").await.unwrap();
+    let first = state.client("Ubuntu2").await.unwrap();
     assert!(state.client("unknown").await.is_err());
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let channel = Channel::new(move |body| {
@@ -605,14 +670,14 @@ async fn switch_stops_previous_process_before_new_handshake() {
         })
         .await
         .unwrap();
-    let second = state.client("Ubuntu").await.unwrap();
+    let second = state.client("Ubuntu2").await.unwrap();
     assert!(matches!(
         second.request(HelperRequest::GetEnvInfo).await.unwrap(),
         HelperResponse::EnvInfo(_)
     ));
     state.shutdown().await;
     assert!(second.request(HelperRequest::GetEnvInfo).await.is_err());
-    assert!(state.client("Ubuntu").await.is_err());
+    assert!(state.client("Ubuntu2").await.is_err());
 }
 
 #[cfg(all(test, unix))]
@@ -636,7 +701,7 @@ async fn ssh_mount_upload_cache_watch_preview_and_distro_teardown() {
     fs::write(&page, b"<html>ok").unwrap();
     fs::write(root.join(".env"), b"x").unwrap();
     let host: SshTarget = "home".to_owned().try_into().unwrap();
-    let key = host.target("Ubuntu");
+    let key = host.target("Ubuntu2");
     for (i, log) in ["probe\nupload\nprobe\n", "probe\nupload\nprobe\nprobe\n"]
         .iter()
         .enumerate()
@@ -644,7 +709,7 @@ async fn ssh_mount_upload_cache_watch_preview_and_distro_teardown() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         state
             .mount(
-                "Ubuntu",
+                "Ubuntu2",
                 &host,
                 mock_ssh(home, &host, "ok", move |e| {
                     let _ = tx.send(e);
@@ -655,9 +720,9 @@ async fn ssh_mount_upload_cache_watch_preview_and_distro_teardown() {
             .unwrap();
         state
             .mount(
-                "Ubuntu",
+                "Ubuntu2",
                 &host,
-                async { panic!("同一主机重复连接") },
+                async { panic!("duplicate connect to the same host") },
                 |_, _| {},
             )
             .await
@@ -726,17 +791,17 @@ async fn slow_dial_does_not_block_local_rpc_or_survive_a_switch() {
     let host: SshTarget = "home".to_owned().try_into().unwrap();
     let (started, waiting) = oneshot::channel();
     let dial = state.mount(
-        "Ubuntu",
+        "Ubuntu2",
         &host,
         async {
             started.send(()).unwrap();
             std::future::pending().await
         },
-        |_, _| panic!("未挂载的连接不应发送断开事件"),
+        |_, _| panic!("unmounted connection must not emit disconnect event"),
     );
     let switch = async {
         waiting.await.unwrap();
-        let client = state.local("Ubuntu").await.unwrap();
+        let client = state.local("Ubuntu2").await.unwrap();
         assert!(matches!(
             client.request(HelperRequest::GetEnvInfo).await.unwrap(),
             HelperResponse::EnvInfo(_)
@@ -751,7 +816,7 @@ async fn slow_dial_does_not_block_local_rpc_or_survive_a_switch() {
     })
     .await
     .unwrap();
-    assert_eq!(result.unwrap_err(), "连接已取消");
-    assert!(state.client(&host.target("Ubuntu")).await.is_err());
+    assert_eq!(result.unwrap_err(), "Connection cancelled");
+    assert!(state.client(&host.target("Ubuntu2")).await.is_err());
     state.shutdown().await;
 }

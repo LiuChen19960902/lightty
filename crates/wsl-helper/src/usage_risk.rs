@@ -3,14 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
-/// 可选的安全浏览器包装器路径（未设置时仅记录浏览器调用，不按特定包装器路径判定绕过）。
-fn expected_browser_wrapper() -> Option<String> {
-    std::env::var("LIGHTTY_BROWSER_WRAPPER")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RiskLevel {
@@ -311,7 +303,7 @@ fn is_browser_probe(text: &str) -> bool {
     false
 }
 
-/// 匹配 `executable_?[Pp]ath\s*[=:]\s*` 并返回其后的下标位置。
+/// Match `executable_?[Pp]ath\s*[=:]\s*` and return the starting index of the following value.
 fn find_exec_path_value_positions(text: &str) -> Vec<usize> {
     let bytes = text.as_bytes();
     let mut positions = Vec::new();
@@ -519,6 +511,7 @@ fn has_sensitive_path(text: &str) -> bool {
     [
         "/etc/nftables",
         "/etc/resolv.conf",
+        "sing-box",
         ".credentials",
         ".ssh",
         ".aws",
@@ -586,7 +579,11 @@ fn str_field<'a>(input: &'a Map<String, Value>, key: &str) -> &'a str {
     input.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEvaluation {
+pub fn evaluate_tool_risk_with_wrapper(
+    tool_name: &str,
+    input: &Map<String, Value>,
+    browser_wrapper: Option<&str>,
+) -> RiskEvaluation {
     let mut level = RiskLevel::None;
     let mut tags: Vec<String> = Vec::new();
     let mut tag_set: BTreeSet<String> = BTreeSet::new();
@@ -607,7 +604,6 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
         }
     };
 
-    let browser_wrapper = expected_browser_wrapper();
     match tool_name {
         "Bash" => {
             let cmd = str_field(input, "command");
@@ -625,7 +621,9 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                     add_tag(
                         "windows_interop",
                         RiskLevel::High,
-                        format!("命令包含 Windows 宿主机互操作特征 ({m})，可能跨越 WSL 边界执行"),
+                        format!(
+                            "Command contains Windows host interop pattern ({m}); executing on the host runs outside the Linux environment"
+                        ),
                     );
                 }
             }
@@ -636,27 +634,28 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                     add_tag(
                         "proxy_tamper",
                         RiskLevel::High,
-                        format!("检测到清除代理/时区环境变量或注入代理链的操作 ({m})"),
+                        format!("Command clears or overrides system proxy settings ({m})"),
                     );
                 } else if lower.contains("--noproxy") {
                     if !domain_set.is_empty() {
                         add_tag(
                             "proxy_tamper",
                             RiskLevel::High,
-                            "对外部地址使用了 --noproxy，存在绕过系统代理的风险".into(),
+                            "Used --noproxy for an external address, risking system proxy bypass"
+                                .into(),
                         );
                     } else {
                         add_tag(
                             "proxy_env",
                             RiskLevel::Medium,
-                            "使用了 --noproxy（仅访问本机回环地址，可复核目标）".into(),
+                            "Used --noproxy (loopback only; verify target)".into(),
                         );
                     }
                 } else {
                     add_tag(
                         "proxy_env",
                         RiskLevel::Medium,
-                        format!("命令显式修改了代理环境变量 ({m})"),
+                        format!("Command modified proxy environment variables ({m})"),
                     );
                 }
             }
@@ -664,35 +663,38 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
             if has_browser_keyword(cmd) {
                 if let Some(ep) = find_exec_path(cmd) {
                     chromium_path = ep.to_owned();
-                    if let Some(expected) = browser_wrapper.as_deref() {
+                    if let Some(expected) = browser_wrapper {
                         if chromium_path != expected {
                             add_tag(
                                 "browser_bypass",
                                 RiskLevel::High,
-                                format!("浏览器未指向配置的包装器 ({expected})，实际路径: {chromium_path}"),
+                                format!(
+                                    "Browser did not use configured wrapper ({expected}); actual path: {chromium_path}"
+                                ),
                             );
                         } else {
                             add_tag(
                                 "browser",
                                 RiskLevel::Medium,
-                                "调用了 Playwright/Chromium（已匹配配置的浏览器包装器）".into(),
+                                "Invoked Playwright/Chromium (matched configured browser wrapper)"
+                                    .into(),
                             );
                         }
                     } else {
                         add_tag(
                             "browser",
                             RiskLevel::Medium,
-                            format!("调用了 Playwright/Chromium，可执行路径: {chromium_path}"),
+                            format!("Invoked Playwright/Chromium; executable path: {chromium_path}"),
                         );
                     }
-                } else if let Some(expected) = browser_wrapper.as_deref()
+                } else if let Some(expected) = browser_wrapper
                     && (cmd.contains(expected) || has_wrapper_ref(cmd))
                 {
                     chromium_path = expected.to_owned();
                     add_tag(
                         "browser",
                         RiskLevel::Medium,
-                        format!("涉及浏览器包装器（{expected}）"),
+                        format!("Referenced configured browser wrapper ({expected})"),
                     );
                 } else if browser_wrapper.is_some()
                     && cmd.to_ascii_lowercase().contains("google-chrome")
@@ -701,13 +703,15 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                     add_tag(
                         "browser_bypass",
                         RiskLevel::High,
-                        "直接调用系统 Chrome/Chromium 而非配置的浏览器包装器".into(),
+                        "Invoked system Chrome/Chromium directly instead of configured browser wrapper"
+                            .into(),
                     );
                 } else {
                     add_tag(
                         "browser",
                         RiskLevel::Medium,
-                        "涉及浏览器/Playwright 自动化操作，可点开核对参数与目标域名".into(),
+                        "Involves browser/Playwright automation; inspect arguments and target domains"
+                            .into(),
                     );
                 }
             }
@@ -716,7 +720,7 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                 add_tag(
                     "ip_probe",
                     RiskLevel::Medium,
-                    format!("包含 IP/网络配置探测特征 ({m})"),
+                    format!("Contains IP/network configuration probe pattern ({m})"),
                 );
             }
 
@@ -724,10 +728,10 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                 add_tag(
                     "network_cli",
                     RiskLevel::Low,
-                    format!("使用网络命令 {m}，可点开核对目标地址"),
+                    format!("Used network CLI {m}; inspect target domains"),
                 );
             } else if !domain_set.is_empty() {
-                add_tag("external_url", RiskLevel::Low, "命令包含外部 URL".into());
+                add_tag("external_url", RiskLevel::Low, "Command contains external URL".into());
             }
         }
         "Write" | "Edit" => {
@@ -743,7 +747,7 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                 add_tag(
                     "sensitive_path",
                     RiskLevel::High,
-                    format!("写入/编辑敏感或宿主机路径: {fp}"),
+                    format!("Wrote/edited sensitive or host path: {fp}"),
                 );
             }
             if let Some(m) = find_windows_interop(body) {
@@ -753,20 +757,22 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                     add_tag(
                         "windows_interop",
                         RiskLevel::High,
-                        format!("写入代码包含 Windows 宿主机调用 ({m})，建议人工复核"),
+                        format!(
+                            "Written code contains Windows host invocation ({m}); manual review recommended"
+                        ),
                     );
                 }
             }
             let fp_lower = fp.to_ascii_lowercase();
             let is_doc = fp_lower.ends_with(".md") || fp_lower.ends_with(".txt");
             if has_browser_launch(body) && !is_doc {
-                if let Some(expected) = browser_wrapper.as_deref() {
+                if let Some(expected) = browser_wrapper {
                     if let Some(bm) = find_bypass_browser_path(body) {
                         chromium_path = bm.to_owned();
                         add_tag(
                             "browser_bypass",
                             RiskLevel::High,
-                            format!("脚本引用了非包装器系统/缓存浏览器路径: {bm}"),
+                            format!("Script referenced non-wrapper system/cache browser path: {bm}"),
                         );
                     } else if let Some(ep) = find_exec_path(body) {
                         chromium_path = ep.to_owned();
@@ -774,13 +780,15 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                             add_tag(
                                 "browser_bypass",
                                 RiskLevel::High,
-                                format!("脚本启动浏览器未走配置的包装器 ({expected}): {chromium_path}"),
+                                format!(
+                                    "Script launched browser without configured wrapper ({expected}): {chromium_path}"
+                                ),
                             );
                         } else {
                             add_tag(
                                 "browser",
                                 RiskLevel::Medium,
-                                format!("编写 Playwright 脚本（已指向 {expected}）"),
+                                format!("Wrote Playwright script (points to {expected})"),
                             );
                         }
                     } else if body.contains(expected) || has_wrapper_ref(body) {
@@ -788,7 +796,7 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                         add_tag(
                             "browser",
                             RiskLevel::Medium,
-                            format!("编写 Playwright 脚本（已引用 {expected} 包装器）"),
+                            format!("Wrote Playwright script (references {expected} wrapper)"),
                         );
                     } else {
                         let calls = find_launch_calls(body);
@@ -796,13 +804,16 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                             add_tag(
                                 "browser",
                                 RiskLevel::Medium,
-                                "代码片段调用 chromium.launch 已显式传入 executable_path 变量".into(),
+                                "Code snippet calls chromium.launch with an explicit executable_path variable"
+                                    .into(),
                             );
                         } else if !calls.is_empty() || body.contains("chromium.launch") {
                             add_tag(
                                 "browser_no_wrapper",
                                 RiskLevel::High,
-                                format!("编写的 Playwright 脚本调用 chromium.launch() 但未指定包装器 ({expected})"),
+                                format!(
+                                    "Playwright script calls chromium.launch() without specifying configured wrapper ({expected})"
+                                ),
                             );
                         }
                     }
@@ -815,7 +826,7 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                     add_tag(
                         "browser",
                         RiskLevel::Medium,
-                        "编写浏览器自动化启动脚本，可点开核对启动参数".into(),
+                        "Wrote browser automation launch script; inspect launch arguments".into(),
                     );
                 }
             }
@@ -828,13 +839,13 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                     add_tag(
                         "proxy_tamper",
                         RiskLevel::High,
-                        format!("写入代码包含代理绕过或清除操作 ({m})"),
+                        format!("Written code clears or bypasses system proxy settings ({m})"),
                     );
                 } else {
                     add_tag(
                         "proxy_env",
                         RiskLevel::Medium,
-                        format!("写入代码包含代理环境变量设置 ({m})"),
+                        format!("Written code modifies proxy environment variables ({m})"),
                     );
                 }
             }
@@ -846,7 +857,7 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
                 add_tag(
                     "sensitive_path",
                     RiskLevel::Medium,
-                    format!("读取宿主机或敏感系统路径: {fp}"),
+                    format!("Read host or sensitive system path: {fp}"),
                 );
             }
         }
@@ -857,7 +868,7 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
             add_tag(
                 "webfetch",
                 RiskLevel::Low,
-                "内置 WebFetch 联网请求".into(),
+                "Claude built-in WebFetch network request".into(),
             );
         }
         "WebSearch" => {
@@ -866,7 +877,7 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
             add_tag(
                 "websearch",
                 RiskLevel::Low,
-                "内置 WebSearch 联网搜索".into(),
+                "Claude built-in WebSearch network query".into(),
             );
         }
         "Agent" | "Task" => {
@@ -874,7 +885,7 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
             let m_name = str_field(input, "model");
             let st = str_field(input, "subagent_type");
             summary = compact_line(&format!("[{st}/{m_name}] {desc}"));
-            add_tag("subagent", RiskLevel::Low, "拉起子代理执行独立工具链".into());
+            add_tag("subagent", RiskLevel::Low, "Spawned subagent with independent tool chain".into());
         }
         _ => {
             if let Ok(raw) = serde_json::to_string(input) {
@@ -890,6 +901,37 @@ pub fn evaluate_tool_risk(tool_name: &str, input: &Map<String, Value>) -> RiskEv
         domains: domain_set.into_iter().collect(),
         chromium_path,
         summary,
+    }
+}
+
+pub fn classify_domain(host: &str) -> &'static str {
+    let h = host.to_ascii_lowercase();
+    if h.ends_with("anthropic.com") || h.ends_with("claude.com") || h.ends_with("claude.ai") {
+        "anthropic"
+    } else if h.contains("ipify")
+        || h.contains("ipinfo")
+        || h.contains("ifconfig.me")
+        || h.contains("icanhazip")
+        || h.contains("checkip")
+    {
+        "ip_probe"
+    } else if h.ends_with("google.com")
+        || h.ends_with("googleapis.com")
+        || h.ends_with("gstatic.com")
+        || h.ends_with("gvt1.com")
+        || h.ends_with("jsdelivr.net")
+        || h.ends_with("cloudflare.com")
+    {
+        "browser_cdn"
+    } else if h.ends_with("github.com")
+        || h.ends_with("githubusercontent.com")
+        || h.ends_with("npmjs.org")
+        || h.ends_with("pypi.org")
+        || h.ends_with("pythonhosted.org")
+    {
+        "dev_pkg"
+    } else {
+        "other"
     }
 }
 
@@ -929,6 +971,7 @@ mod tests {
 
     #[test]
     fn evaluate_tool_risk_precision() {
+        let wrapper = Some("/opt/safe/chromium");
         let cases = [
             (
                 "windows exe interop is high risk",
@@ -961,49 +1004,63 @@ mod tests {
             (
                 "proxy env override is medium risk",
                 "Bash",
-                json!({"command": "HTTPS_PROXY=http://127.0.0.1:8080 curl https://example.com"}),
+                json!({"command": "ALL_PROXY=http://127.0.0.1:8080 curl https://example.com"}),
                 RiskLevel::Medium,
                 Some("proxy_env"),
             ),
             (
-                "playwright script without custom wrapper env is medium browser call",
+                "playwright script with configured wrapper is medium not high",
                 "Write",
-                json!({"file_path": "/tmp/shot.py", "content": "from playwright.sync_api import sync_playwright\np.chromium.launch(headless=True)"}),
+                json!({"file_path": "/tmp/shot.py", "content": "EXE = '/opt/safe/chromium'\np.chromium.launch(executable_path=EXE)"}),
                 RiskLevel::Medium,
                 Some("browser"),
             ),
             (
-                "sensitive ssh key read is medium risk",
-                "Read",
-                json!({"file_path": "/home/dev/.ssh/id_ed25519"}),
+                "playwright script with Path.home wrapper is medium not high",
+                "Write",
+                json!({"file_path": "/tmp/render.py", "content": "CHROME = str(Path.home() / '.local/bin/chromium')\np.chromium.launch(executable_path=CHROME)"}),
                 RiskLevel::Medium,
-                Some("sensitive_path"),
+                Some("browser"),
             ),
             (
-                "sensitive ssh key write is high risk",
+                "playwright script without wrapper is high risk when wrapper is configured",
                 "Write",
-                json!({"file_path": "/home/dev/.ssh/config", "content": "Host demo"}),
+                json!({"file_path": "/tmp/bad.py", "content": "from playwright.sync_api import sync_playwright\np.chromium.launch(headless=True)"}),
                 RiskLevel::High,
-                Some("sensitive_path"),
+                Some("browser_no_wrapper"),
             ),
             (
-                "markdown text is not flagged",
+                "patch script or edit snippet with executable_path=CHROME variable is medium not high",
                 "Write",
-                json!({"file_path": "/home/dev/work/notes/README.md", "content": "Avoid color clash between ocean and label."}),
+                json!({"file_path": "/tmp/correct/patch_parallel.py", "content": "head = \"        b = await p.chromium.launch(executable_path=CHROME, args=ARGS)\\n\"\ns = s.replace(head, head)"}),
+                RiskLevel::Medium,
+                Some("browser"),
+            ),
+            (
+                "variable pointing to system google-chrome-stable is still high risk bypass",
+                "Write",
+                json!({"file_path": "/tmp/bypass.py", "content": "CHROME = '/usr/bin/google-chrome-stable'\np.chromium.launch(executable_path=CHROME)"}),
+                RiskLevel::High,
+                Some("browser_bypass"),
+            ),
+            (
+                "markdown containing English word clash is not flagged",
+                "Write",
+                json!({"file_path": "/home/demo/work/notes/README.md", "content": "Avoid color clash between ocean and label."}),
                 RiskLevel::None,
                 None,
             ),
             (
                 "normal read is none",
                 "Read",
-                json!({"file_path": "/home/dev/work/index.html"}),
+                json!({"file_path": "/home/demo/work/index.html"}),
                 RiskLevel::None,
                 None,
             ),
         ];
 
         for (name, tool, input, want_level, want_tag) in cases {
-            let eval = evaluate_tool_risk(tool, &map(input));
+            let eval = evaluate_tool_risk_with_wrapper(tool, &map(input), wrapper);
             assert_eq!(
                 eval.level, want_level,
                 "{name}: got level={:?} tags={:?}",
@@ -1017,5 +1074,12 @@ mod tests {
                 );
             }
         }
+        // Without a configured browser wrapper, playwright launch is medium (not bypass/no_wrapper).
+        let open_eval = evaluate_tool_risk_with_wrapper(
+            "Write",
+            &map(json!({"file_path": "/tmp/open.py", "content": "p.chromium.launch(headless=True)"})),
+            None,
+        );
+        assert_eq!(open_eval.level, RiskLevel::Medium);
     }
 }

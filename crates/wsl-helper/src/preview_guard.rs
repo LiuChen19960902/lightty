@@ -6,7 +6,7 @@ use std::path::{Component, Path};
 
 fn forbidden() -> HelperError {
     HelperError::PreviewAccessForbidden {
-        reason: "预览路径越界或包含敏感文件".into(),
+        reason: "preview path is outside root or references a sensitive file".into(),
     }
 }
 
@@ -54,7 +54,7 @@ pub fn open(root: &Path, relative: &str) -> Result<(File, u64), HelperError> {
     if sensitive(&target) || inside.as_os_str().is_empty() {
         return Err(forbidden());
     }
-    // 只打开规范化后的根内路径，防止校验后路径组件又被换成软链接。
+    // Open only the canonicalized in-root path to prevent post-validation symlink swaps.
     let dir = File::open(&root).map_err(at(&root))?;
     let fd = openat2(
         &dir,

@@ -130,7 +130,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Result<Opt
     if bytes.len() > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "herdr 响应超过上限",
+            "herdr response exceeds size limit",
         ));
     }
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
@@ -223,7 +223,7 @@ fn subscribe_once(
     stream.write_all(SUBSCRIBE_REQ)?;
     stream.flush()?;
 
-    // 读取订阅确认行，保留多余字节给后续事件解析。
+    // Read the subscription ack line while preserving trailing bytes for subsequent event parsing.
     let mut pending = Vec::new();
     let mut tmp = [0u8; 4096];
     let ack_end = loop {
@@ -233,7 +233,7 @@ fn subscribe_once(
         if pending.len() > MAX_LINE_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "herdr 订阅握手响应过长",
+                "herdr subscription handshake response too long",
             ));
         }
         let n = stream.read(&mut tmp)?;
@@ -281,7 +281,7 @@ fn subscribe_once(
                         if pending.len() + n > MAX_LINE_BYTES {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
-                                "herdr 事件缓冲溢出",
+                                "herdr event buffer overflow",
                             ));
                         }
                         pending.extend_from_slice(&tmp[..n]);
@@ -443,7 +443,7 @@ mod tests {
 
         let mut sub_stream = sub_ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
 
-        // 1. 初始快照应立刻推送焦点目录
+        // 1. Initial snapshot should immediately push the focused directory
         let f1 = out_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(
             f1.decode::<HelperEvent>().unwrap(),
@@ -453,7 +453,7 @@ mod tests {
             }
         );
 
-        // 2. 后台非焦点 pane 更新必须被忽略（herdr 推送事件使用下划线命名）
+        // 2. Background unfocused pane updates must be ignored (herdr push events use underscores)
         let bg_ev = serde_json::json!({
             "event": "pane_updated",
             "data": {
@@ -471,7 +471,7 @@ mod tests {
         sub_stream.flush().unwrap();
         assert!(out_rx.recv_timeout(Duration::from_millis(120)).is_err());
 
-        // 3. 切换 workspace（突发多条焦点事件合并为一次推送）
+        // 3. Switch workspace (burst of focus events coalesces into a single push)
         *state.lock().unwrap() = (
             "w2".into(),
             "beta".into(),
@@ -495,7 +495,7 @@ mod tests {
             }
         );
 
-        // 4. 焦点 pane 内直接 cd（pane_updated focused=true）
+        // 4. Direct cd inside the focused pane (pane_updated with focused=true)
         let fg_ev = serde_json::json!({
             "event": "pane_updated",
             "data": {

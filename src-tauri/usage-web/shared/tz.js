@@ -1,28 +1,35 @@
-// Shared timezone, formatting, and risk label utilities (local + user-configurable IANA timezone).
+// Shared timezone, formatting, and risk label utilities (local + user-configurable IANA timezone, bilingual EN/ZH).
+import { u } from './i18n.js';
 
 export const LOCAL_TZ_ID = 'local';
 export const DEFAULT_ALT_TZ = 'UTC';
 
-export const TIMEZONE_PRESETS = [
-  { iana: 'UTC', short: 'UTC', name: '世界协调时 (UTC)' },
-  { iana: 'Asia/Shanghai', short: '北京', name: '北京 / 上海' },
-  { iana: 'Asia/Tokyo', short: '东京', name: '东京' },
-  { iana: 'Asia/Singapore', short: '新加坡', name: '新加坡' },
-  { iana: 'Europe/London', short: '伦敦', name: '伦敦' },
-  { iana: 'Europe/Berlin', short: '柏林', name: '柏林' },
-  { iana: 'America/New_York', short: '纽约', name: '纽约' },
-  { iana: 'America/Los_Angeles', short: '洛杉矶', name: '洛杉矶' },
-  { iana: 'Australia/Sydney', short: '悉尼', name: '悉尼' },
+const PRESET_IANAS = [
+  'UTC',
+  'Asia/Shanghai',
+  'Asia/Tokyo',
+  'Asia/Singapore',
+  'Europe/London',
+  'Europe/Berlin',
+  'America/New_York',
+  'America/Los_Angeles',
+  'Australia/Sydney',
 ];
 
-const PRESET_BY_IANA = new Map(TIMEZONE_PRESETS.map((p) => [p.iana, p]));
+export function getTimezonePresets() {
+  const dict = u();
+  return PRESET_IANAS.map((iana) => {
+    const p = dict.tzPresets?.[iana] || { short: iana, name: iana };
+    return { iana, short: p.short, name: p.name };
+  });
+}
+
 const LEGACY_ALIAS = {
   bj: 'Asia/Shanghai',
   la: 'America/Los_Angeles',
 };
 
 const fmtCache = new Map();
-const infoCache = new Map();
 
 function systemIanaTimeZone() {
   try {
@@ -69,39 +76,35 @@ function formatUtcOffset(iana) {
 }
 
 export function getTimezoneInfo(tzKey) {
+  const dict = u();
   const normalized = normalizeTimeZone(tzKey, LOCAL_TZ_ID);
-  const cached = infoCache.get(normalized);
-  if (cached) return cached;
-
   const isLocal = normalized === LOCAL_TZ_ID;
   const iana = isLocal ? systemIanaTimeZone() : normalized;
   const offset = formatUtcOffset(iana);
-  const preset = PRESET_BY_IANA.get(iana);
+  const preset = dict.tzPresets?.[iana];
 
   let short;
   let label;
   if (isLocal) {
-    short = '本地';
+    short = dict.tzLocalShort;
     const city = preset ? preset.short : iana.split('/').pop().replace(/_/g, ' ');
-    label = `本地时间 (${city} · ${offset})`;
+    label = dict.tzLocalLabel(city, offset);
   } else if (preset) {
     short = preset.short;
-    label = preset.iana === 'UTC' ? 'UTC (UTC+0)' : `${preset.short} (${offset})`;
+    label = iana === 'UTC' ? 'UTC (UTC+0)' : `${preset.short} (${offset})`;
   } else {
     short = iana.split('/').pop().replace(/_/g, ' ');
     label = `${short} (${iana} · ${offset})`;
   }
 
-  const info = {
+  return {
     id: normalized,
     iana,
     short,
     label,
     offset,
-    tag: isLocal ? `本地 ${offset}` : short === 'UTC' ? 'UTC' : `${short} ${offset}`,
+    tag: isLocal ? dict.tzLocalTag(offset) : short === 'UTC' ? 'UTC' : `${short} ${offset}`,
   };
-  infoCache.set(normalized, info);
-  return info;
 }
 
 function getFormatter(iana, optsKey, opts) {
@@ -159,13 +162,13 @@ export function formatShortDate(dayKey) {
 }
 
 // Compute active days, 24h distribution, per-day hourly curves, routine band,
-// off-hours anomalies, and streak stats in <2ms for instant CST/PST switching.
+// off-hours anomalies, and streak stats in <2ms for instant timezone switching.
 export function computeTimelineStats(timeline, tzKey) {
   const hours = new Array(24).fill(0);
   const daysMap = new Map();
   const dayOutTokMap = new Map();
   const dayTotTokMap = new Map();
-  const dayHoursMap = new Map(); // dayKey -> Array(24)
+  const dayHoursMap = new Map();
   const hourDayPresence = Array.from({ length: 24 }, () => new Set());
   let minDay = '';
   let maxDay = '';
@@ -210,7 +213,6 @@ export function computeTimelineStats(timeline, tzKey) {
     .sort((a, b) => a[0].localeCompare(b[0]))
     .map(([day, count]) => ({ day, count }));
 
-  // Auto-detect routine hours: hours active on >= 2 distinct days (or >= 15% of active days).
   const activeDayCount = days.length;
   const routineMinDays = activeDayCount >= 4 ? Math.max(2, Math.ceil(activeDayCount * 0.14)) : 1;
   const routineHours = new Array(24).fill(false);
@@ -225,9 +227,8 @@ export function computeTimelineStats(timeline, tzKey) {
     return routineHours[(h + 23) % 24] || routineHours[(h + 1) % 24];
   };
 
-  // Build per-day hourly series & detect off-hours anomalies (isolated non-routine hours).
   let maxSingleDayHour = 1;
-  const anomalies = []; // { day, hour, count }
+  const anomalies = [];
   const anomalyDaySet = new Set();
   const dailySeries = days.map(({ day, count }) => {
     const hArr = dayHoursMap.get(day) || new Array(24).fill(0);
@@ -249,7 +250,6 @@ export function computeTimelineStats(timeline, tzKey) {
     };
   });
 
-  // Compute longest & latest consecutive active-day streaks.
   let longestStreak = 0;
   let curStreak = 0;
   let prevDateMs = null;
@@ -264,7 +264,6 @@ export function computeTimelineStats(timeline, tzKey) {
     prevDateMs = ms;
   }
 
-  // Routine contiguous spans for soft background shading in the 24h trend chart.
   const routineSpans = [];
   let spanS = -1;
   for (let h = 0; h < 24; h++) {
@@ -286,7 +285,7 @@ export function computeTimelineStats(timeline, tzKey) {
     peakWindowText:
       hours[peakHour] > 0
         ? `${String(winStart).padStart(2, '0')}:00–${String(winEnd + 1).padStart(2, '0')}:00`
-        : '暂无活动',
+        : u().noActivity,
     days,
     daysMap,
     dayOutTokMap,
@@ -302,21 +301,49 @@ export function computeTimelineStats(timeline, tzKey) {
   };
 }
 
-export const TAG_META = {
-  windows_interop: { label: '宿主机互操作', tone: 'high' },
-  proxy_tamper: { label: '代理篡改', tone: 'high' },
-  browser_bypass: { label: '浏览器路径告警', tone: 'high' },
-  browser_no_wrapper: { label: '未指定浏览器包装器', tone: 'high' },
-  sensitive_path: { label: '敏感/宿主路径', tone: 'high' },
-  browser: { label: '浏览器自动化', tone: 'medium' },
-  proxy_env: { label: '代理环境变量', tone: 'medium' },
-  ip_probe: { label: 'IP/网络探测', tone: 'medium' },
-  network_cli: { label: '网络命令', tone: 'low' },
-  external_url: { label: '外链 URL', tone: 'low' },
-  webfetch: { label: 'WebFetch', tone: 'low' },
-  websearch: { label: 'WebSearch', tone: 'low' },
-  subagent: { label: '子代理', tone: 'low' },
+const TAG_TONES = {
+  windows_interop: 'high',
+  proxy_tamper: 'high',
+  browser_bypass: 'high',
+  browser_no_wrapper: 'high',
+  sensitive_path: 'high',
+  browser: 'medium',
+  proxy_env: 'medium',
+  ip_probe: 'medium',
+  network_cli: 'low',
+  external_url: 'low',
+  webfetch: 'low',
+  websearch: 'low',
+  subagent: 'low',
 };
+
+export const TAG_META = new Proxy(
+  {},
+  {
+    get(_, prop) {
+      if (typeof prop !== 'string' || !(prop in TAG_TONES)) return undefined;
+      return { label: u().tags[prop] || prop, tone: TAG_TONES[prop] };
+    },
+  }
+);
+
+const DOMAIN_CAT_TONES = {
+  anthropic: 'safe',
+  browser_cdn: 'medium',
+  dev_pkg: 'low',
+  ip_probe: 'high',
+  other: 'neutral',
+};
+
+export const DOMAIN_CATEGORY_META = new Proxy(
+  {},
+  {
+    get(_, prop) {
+      if (typeof prop !== 'string' || !(prop in DOMAIN_CAT_TONES)) return undefined;
+      return { label: u().domainCategories[prop] || prop, tone: DOMAIN_CAT_TONES[prop] };
+    },
+  }
+);
 
 export function modelColor(modelId) {
   if (!modelId) return '#64748b';
@@ -329,7 +356,7 @@ export function modelColor(modelId) {
 }
 
 export function shortModelName(modelId) {
-  if (!modelId) return 'Unknown';
+  if (!modelId) return u().unknown;
   const m = modelId.toLowerCase();
   if (m.includes('opus')) return 'Opus';
   if (m.includes('sonnet')) return 'Sonnet';
@@ -354,6 +381,13 @@ export function formatUsd(amount) {
   const v = Number(amount || 0);
   if (!Number.isFinite(v) || v <= 0) return '—';
   return `$${v.toFixed(2)}`;
+}
+
+export function formatPayback(ratio) {
+  const r = Number(ratio || 0);
+  if (!Number.isFinite(r) || r <= 0) return '0.0x';
+  if (r >= 10) return `${r.toFixed(1)}x`;
+  return `${r.toFixed(1)}x`;
 }
 
 export function escapeHTML(str) {

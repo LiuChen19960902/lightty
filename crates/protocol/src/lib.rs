@@ -1,16 +1,20 @@
-//! 握手双方先写入并刷新 `WSLGW01\n`，再验证对方魔数。按 req_id 分发帧，事件使用 0。
+//! Both peers write and flush `WSLGW01\n` during the handshake, then verify the peer's magic.
+//! Frames are dispatched by `req_id`; push events use `0`.
 //!
-//! `OpenPreviewStream` 打开失败只返回一个 `RpcResponse(Error)`。成功先返回
-//! `RpcResponse(StreamOpened { size, mime_hint })`，再发零个或多个原始 `StreamChunk`，
-//! 最后发且只发一个 `StreamEnd`。结束帧为空表示成功，否则是 `HelperError` JSON。
-//! 同一流内有序，不同请求和事件可交织。预览的所有帧 flags 均为 0。
+//! If `OpenPreviewStream` fails to open, it returns only `RpcResponse(Error)`. On success, it
+//! first returns `RpcResponse(StreamOpened { size, mime_hint })`, followed by zero or more raw
+//! `StreamChunk` frames, and finally exactly one `StreamEnd` frame. An empty `StreamEnd` signals
+//! success; otherwise its payload is `HelperError` JSON. Ordering is preserved within a stream,
+//! while distinct requests and events may interleave. All preview frames set `flags = 0`.
 //!
-//! 纳秒时间戳在 JSON 中写作十进制字符串，读入也接受整数，避免 JS 丢失精度。
-//! 普通 RPC 使用单帧 JSON。大文本和大目录使用 `FLAG_ATTACHMENT`，详情见 [frame]。
+//! Nanosecond timestamps are serialized as decimal strings in JSON (and integers are accepted on
+//! input) to avoid precision loss in JavaScript. Regular RPCs use single-frame JSON; large texts
+//! and directories use `FLAG_ATTACHMENT` (see [frame]).
 //!
-//! 终端先返回 PtySpawned，再双向传递 PtyData，最后推送 PtyExited。
-//! PtyData / PtyWindow 使用独立的非零 pty_id，可与在途 RPC 编号相同。
-//! 初始下行窗口为 PTY_WINDOW 字节，宿主按已消费字节数用 PtyWindow 归还额度。
+//! Terminals first return `PtySpawned`, then exchange `PtyData` bidirectionally, and finally push
+//! `PtyExited`. `PtyData` / `PtyWindow` use an independent non-zero `pty_id` that may collide with
+//! in-flight RPC IDs. The initial downstream credit window is `PTY_WINDOW` bytes; the host returns
+//! consumed credit via `PtyWindow`.
 pub mod frame;
 mod remote;
 pub mod types;

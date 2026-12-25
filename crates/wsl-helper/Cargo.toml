@@ -2,9 +2,6 @@
 name = "wsl-helper"
 version.workspace = true
 edition.workspace = true
-authors.workspace = true
-license-file.workspace = true
-repository.workspace = true
 
 [dependencies]
 protocol.workspace = true

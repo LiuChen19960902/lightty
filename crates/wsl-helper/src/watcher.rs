@@ -40,7 +40,7 @@ fn reconcile(
     for dir in next {
         if !current.contains(&dir) {
             if let Err(err) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-                // 目录也可能在检查和注册监听之间被删除。
+                // The directory may be deleted between the existence check and registering the watch.
                 match &err.kind {
                     notify::ErrorKind::PathNotFound => continue,
                     notify::ErrorKind::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -96,7 +96,7 @@ impl Pending {
                 current.contains(p) || p.parent().is_some_and(|dir| current.contains(dir))
             })),
         };
-        // 事件风暴下优先保留目录，宿主可按目录重新读取。
+        // Under event storms, prioritize directory entries so the host can re-read affected folders.
         let frame = Frame::json(FrameKind::PushEvent, 0, &event).or_else(|_| {
             if let HelperEvent::FsChanged { paths, .. } = &mut event {
                 paths.clear();

@@ -17,7 +17,7 @@ impl TryFrom<String> for SshTarget {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"._@-".contains(&b))
         {
-            return Err("请输入有效的 SSH 别名或 user@host（最多 128 个 ASCII 字符）");
+            return Err("Enter a valid SSH alias or user@host (up to 128 ASCII characters)");
         }
         Ok(Self(s.to_owned()))
     }
@@ -58,7 +58,7 @@ impl TryFrom<String> for TmuxSession {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
         {
-            return Err("tmux 会话名仅限 1 到 64 个英文字母、数字、短横线或下划线");
+            return Err("tmux session name must be 1-64 ASCII letters, digits, hyphens, or underscores");
         }
         Ok(Self(s))
     }
@@ -91,7 +91,7 @@ impl PtyRemote {
         script.push_str(r#"exec "${SHELL:-/bin/sh}" -l"#);
         let host = self.host.0.clone();
         match self.transport {
-            // Mosh 1.4 会在服务端自行插入 --，再传一次会被当成可执行文件名。
+            // Mosh 1.4 inserts `--` on the server side; passing a second one is treated as an executable name.
             RemoteTransport::Mosh => (
                 "mosh",
                 vec!["--".into(), host, "sh".into(), "-c".into(), script],
@@ -127,7 +127,7 @@ mod tests {
             "a/b",
             "a b",
             "a;id",
-            "中文",
+            "caf\u{00E9}",
             &"a".repeat(129),
         ] {
             assert!(SshTarget::try_from(s.to_string()).is_err(), "{s}");

@@ -30,7 +30,7 @@ use windows_sys::Win32::{
 };
 
 pub fn run(requested: io::Result<Option<String>>) -> i32 {
-    // cmd.exe 重定向的管道必须保留，否则协调端收不到输出。
+    // Preserve redirected pipes from cmd.exe so the caller receives output.
     unsafe {
         let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
         if stdout.is_null() || stdout == INVALID_HANDLE_VALUE {
@@ -65,7 +65,7 @@ pub fn run(requested: io::Result<Option<String>>) -> i32 {
 fn report_memory() {
     let mut stats = PROCESS_MEMORY_COUNTERS_EX::default();
     let bytes = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-    // 缓冲区大小使用扩展结构体的实际长度，才能取得 PrivateUsage。
+    // Pass the extended struct size so PrivateUsage is populated.
     if unsafe { GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut stats).cast(), bytes) } != 0 {
         println!(
             "HOST WorkingSet={}B PrivateUsage={}B",
@@ -83,7 +83,7 @@ fn check(ok: bool, what: &str) -> io::Result<()> {
 }
 
 fn path(s: &str) -> GuestPosixPath {
-    s.try_into().expect("自检路径是绝对路径")
+    s.try_into().expect("smoke-test path must be absolute")
 }
 
 async fn smoke(distro: &str) -> io::Result<()> {
@@ -149,7 +149,7 @@ async fn smoke(distro: &str) -> io::Result<()> {
             hosts.len()
         );
         let root = format!("/tmp/wslgw-smoke-{}", std::process::id());
-        // 只清理本次独占创建的目录，即使检查失败也要回收。
+        // Clean up only the exclusive temp directory created by this run, even on check failure.
         let created = client
             .request(CreateEntry {
                 path: path(&root),
@@ -189,7 +189,7 @@ async fn terminal(
     initial_cwd: &GuestPosixPath,
     root: &str,
 ) -> io::Result<()> {
-    // 结束标记排在一个完整窗口之后，漏发 ACK 时必然超时。分开拼接标记以排除命令回显。
+    // Place the end marker after a full flow-control window so missed ACKs force a timeout; split the marker to exclude command echo.
     const COMMAND: &[u8] = br#"unset HISTFILE; stty -echo; printf '\nWSLGW%s|%s|%s|%s|%s|%s\n' PTY "$$" "$(pwd)" "$TERM" "$COLORTERM" "$(stty size)"; head -c 270336 /dev/zero; printf '\nWSLGW%s\n' DONE
 "#;
     const DONE: &[u8] = b"WSLGWDONE";

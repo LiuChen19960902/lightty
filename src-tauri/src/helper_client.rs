@@ -43,7 +43,7 @@ done
 exit 127
 "#;
 
-// stdin 只能消费一次。若首个目录挂载了 noexec，就复制已校验长度的临时文件。
+// stdin can only be consumed once. If the first directory is mounted noexec, copy the verified temp file.
 const UPLOAD: &str = r#"
 umask 077
 u=$(id -u) || exit 1
@@ -97,7 +97,7 @@ async fn diagnostic(stderr: JoinHandle<String>, reason: impl std::fmt::Display) 
     io::Error::other(if detail.is_empty() {
         reason.to_string()
     } else {
-        format!("{reason}：{detail}")
+        format!("{reason}: {detail}")
     })
 }
 
@@ -128,16 +128,16 @@ async fn probe(mut command: Command) -> io::Result<Option<Connection>> {
                 Some(127) if used == 0 => return Ok(None),
                 Some(126) => {
                     return Err(
-                        diagnostic(stderr, "远程目录需要 Linux x86_64 主机，仍可使用终端").await,
+                        diagnostic(stderr, "Remote directory requires a Linux x86_64 host; terminal remains available").await,
                     );
                 }
-                _ => return Err(diagnostic(stderr, format!("助手握手失败 ({status})")).await),
+                _ => return Err(diagnostic(stderr, format!("Helper handshake failed ({status})")).await),
             }
         }
         used += n;
     }
     if read_magic(&magic[..]).is_err() {
-        return Err(diagnostic(stderr, "助手握手无效，请检查 Shell 启动脚本的额外输出").await);
+        return Err(diagnostic(stderr, "Invalid helper handshake; check shell startup scripts for extra output").await);
     }
     child.stdin.as_mut().unwrap().write_all(MAGIC).await?;
     Ok(Some(Connection { child, stderr }))
@@ -149,7 +149,7 @@ async fn bootstrap<F: Future<Output = io::Result<Command>> + Send>(
     shell: impl Fn(&'static str) -> F,
 ) -> io::Result<Connection> {
     if image.is_empty() {
-        return Err(io::Error::other("请设置 WSL_HELPER_BIN 后重新编译"));
+        return Err(io::Error::other("Set WSL_HELPER_BIN and rebuild"));
     }
     let name = format!(
         "helper-{:016x}",
@@ -208,11 +208,11 @@ async fn bootstrap<F: Future<Output = io::Result<Command>> + Send>(
     let stderr = drain_stderr(&mut upload);
     let written = upload.stdin.take().unwrap().write_all(image).await;
     if !upload.wait().await?.success() || written.is_err() {
-        return Err(diagnostic(stderr, "助手上传或自检失败").await);
+        return Err(diagnostic(stderr, "Helper upload or self-check failed").await);
     }
     probe(build(shell(PROBE).await?, PROBE))
         .await?
-        .ok_or_else(|| io::Error::other("未找到已上传的助手"))
+        .ok_or_else(|| io::Error::other("Uploaded helper binary not found"))
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -240,7 +240,7 @@ pub struct HelperClient {
     next: AtomicU32,
 }
 
-// 丢弃 HTTP 正文、超时或取消 RPC 时同步撤销路由，后续同 ID 的帧直接跳过。
+// Revoke routing synchronously when dropping an HTTP body, timing out, or cancelling an RPC; subsequent frames with that ID are skipped.
 pub struct Pending {
     id: u32,
     routes: Routes,
@@ -258,7 +258,7 @@ impl Pending {
         self.frames
             .recv()
             .await
-            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "助手连接中断"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "Helper connection interrupted"))
     }
 
     async fn chunk(&mut self) -> io::Result<Option<Vec<u8>>> {
@@ -267,10 +267,10 @@ impl Pending {
             (FrameKind::StreamChunk, 0) => Ok(Some(frame.payload)),
             (FrameKind::StreamEnd, 0) if frame.payload.is_empty() => Ok(None),
             (FrameKind::StreamEnd, 0) => Err(io::Error::other(format!(
-                "预览流中断：{:?}",
+                "Preview stream interrupted: {:?}",
                 frame.decode::<HelperError>()?
             ))),
-            _ => Err(io::Error::other("预期数据分片或结束帧")),
+            _ => Err(io::Error::other("Expected stream chunk or stream end frame")),
         }
     }
 
@@ -282,7 +282,7 @@ impl Pending {
                     Ok(Some((bytes, (pending, remaining))))
                 }
                 None if left == 0 => Ok(None),
-                _ => Err(io::Error::other("预览流长度不匹配")),
+                _ => Err(io::Error::other("Preview stream length mismatch")),
             }
         })
     }
@@ -297,7 +297,7 @@ impl HelperClient {
         let child = timeout(
             Duration::from_secs(30),
             bootstrap(IMAGE, None, |script| async move {
-                // 每次投放进程启动前重新查询，避免沿用发现时的旧状态。
+                // Re-query distro state before launching the helper instead of relying on stale discovery state.
                 distro_discovery::authorize(&distro_discovery::list().await?, distro, allow_boot)?;
                 let mut cmd = distro_discovery::hidden_wsl();
                 cmd.args(["-d", distro, "--exec", "/bin/sh", "-c", script]);
@@ -323,13 +323,13 @@ impl HelperClient {
             }),
         )
         .await
-        .map_err(|_| io::Error::other("远程 SSH 助手连接超时"))??;
+        .map_err(|_| io::Error::other("Remote SSH helper connection timed out"))??;
         Ok(Self::start(&host.target(distro), child, notify))
     }
 
     pub async fn disconnected(&self) -> String {
         self.outgoing.closed().await;
-        let reason = "SSH 连接已断开";
+        let reason = "SSH connection disconnected";
         if let Some(stderr) = self.stderr.lock().await.take() {
             return diagnostic(stderr, reason).await.to_string();
         }
@@ -382,13 +382,13 @@ impl HelperClient {
                     .get_mut(&id)
                     .map(|r| (r.frames.clone(), r.on_data.take()));
                 if let Some((tx, on_data)) = route {
-                    // Shell 可以紧跟创建响应输出提示符，不能等异步调用者醒来再注册。
+                    // The shell can emit prompt output immediately after PtySpawned; register before the async caller resumes.
                     if let Some(sink) = on_data
                         && let Ok(HelperResponse::PtySpawned { pty_id, .. }) = frame.decode()
                     {
                         terminals.insert(pty_id, sink);
                     }
-                    // 单个慢客户端至多占用八个分片，超时只中断这一条流。
+                    // A slow client may buffer at most 8 chunks; timeout cancels only that stream.
                     if let Err(mpsc::error::TrySendError::Full(frame)) = tx.try_send(frame) {
                         let result = tokio::runtime::Handle::current().block_on(async {
                             tx.send_timeout(frame, Duration::from_millis(100)).await
@@ -443,17 +443,17 @@ impl HelperClient {
         self.outgoing
             .send(bytes)
             .await
-            .map_err(|_| io::Error::other("助手已断开"))?;
+            .map_err(|_| io::Error::other("Helper disconnected"))?;
         let head = pending.receive().await?;
         if head.kind != FrameKind::RpcResponse || !matches!(head.flags, 0 | FLAG_ATTACHMENT) {
-            return Err(io::Error::other("无效的助手响应头"));
+            return Err(io::Error::other("Invalid helper response header"));
         }
         let mut response = head.decode()?;
         if head.flags == FLAG_ATTACHMENT {
             let mut body = Vec::new();
             while let Some(chunk) = pending.chunk().await? {
                 if body.len() + chunk.len() > 64 * 1024 * 1024 {
-                    return Err(io::Error::other("助手附件超过 64 MiB"));
+                    return Err(io::Error::other("Helper attachment exceeds 64 MiB"));
                 }
                 body.extend(chunk);
             }
@@ -464,7 +464,7 @@ impl HelperClient {
 
     pub async fn request(&self, request: HelperRequest) -> io::Result<HelperResponse> {
         if matches!(request, HelperRequest::OpenPreviewStream { .. }) {
-            return Err(io::Error::other("请使用预览会话"));
+            return Err(io::Error::other("Use a preview session instead"));
         }
         if matches!(
             request,
@@ -472,7 +472,7 @@ impl HelperClient {
                 | HelperRequest::PtyResize { .. }
                 | HelperRequest::PtyClose { .. }
         ) {
-            return Err(io::Error::other("请使用终端命令"));
+            return Err(io::Error::other("Use terminal commands instead"));
         }
         if matches!(
             request,
@@ -481,7 +481,7 @@ impl HelperClient {
                 | HelperRequest::UsageAuditSearch { .. }
                 | HelperRequest::UsageRootTokens { .. }
         ) {
-            return Err(io::Error::other("请使用用量看板会话"));
+            return Err(io::Error::other("Use a usage dashboard session instead"));
         }
         Ok(timeout(RPC_TIMEOUT, self.begin(request, None)).await??.0)
     }
@@ -494,17 +494,17 @@ impl HelperClient {
                 | HelperRequest::UsageAuditSearch { .. }
                 | HelperRequest::UsageRootTokens { .. }
         ) {
-            return Err(io::Error::other("无效的用量看板请求"));
+            return Err(io::Error::other("Invalid usage dashboard request"));
         }
         match timeout(USAGE_RPC_TIMEOUT, self.begin(request, None))
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "用量采集超时"))??
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "Usage collection timed out"))??
             .0
         {
             HelperResponse::JsonPayload { json } => Ok(json),
             HelperResponse::Error(HelperError::Io { message }) => Err(io::Error::other(message)),
             HelperResponse::Error(err) => Err(io::Error::other(format!("{err:?}"))),
-            other => Err(io::Error::other(format!("无效的用量看板响应：{other:?}"))),
+            other => Err(io::Error::other(format!("Invalid usage dashboard response: {other:?}"))),
         }
     }
 
@@ -570,7 +570,7 @@ impl HelperClient {
         frame.write(&mut wire)?;
         timeout(RPC_TIMEOUT, self.outgoing.send(wire))
             .await?
-            .map_err(|_| io::Error::other("助手已断开"))
+            .map_err(|_| io::Error::other("Helper disconnected"))
     }
 
     pub async fn pty_write(&self, pty_id: u32, data: &[u8]) -> io::Result<()> {
@@ -582,10 +582,22 @@ impl HelperClient {
         self.send_frame(Frame::pty_window(pty_id, bytes)).await
     }
 
+    #[cfg(test)]
     pub async fn preview(
         &self,
         preview_root: protocol::GuestPosixPath,
         relative_path: String,
+    ) -> io::Result<(HelperResponse, Pending)> {
+        self.preview_range(preview_root, relative_path, 0, None)
+            .await
+    }
+
+    pub async fn preview_range(
+        &self,
+        preview_root: protocol::GuestPosixPath,
+        relative_path: String,
+        offset: u64,
+        max_bytes: Option<u64>,
     ) -> io::Result<(HelperResponse, Pending)> {
         timeout(
             RPC_TIMEOUT,
@@ -593,6 +605,8 @@ impl HelperClient {
                 HelperRequest::OpenPreviewStream {
                     preview_root,
                     relative_path,
+                    offset,
+                    max_bytes,
                 },
                 None,
             ),
@@ -608,12 +622,12 @@ impl HelperClient {
                 if status?.success() {
                     Ok(())
                 } else {
-                    Err(io::Error::other("助手异常退出"))
+                    Err(io::Error::other("Helper exited abnormally"))
                 }
             }
             Err(_) => {
                 child.kill().await?;
-                Err(io::Error::new(io::ErrorKind::TimedOut, "助手退出超时"))
+                Err(io::Error::new(io::ErrorKind::TimedOut, "Helper exit timed out"))
             }
         };
         if let Some(reader) = self.reader.lock().await.take() {
@@ -626,7 +640,7 @@ impl HelperClient {
 fn terminal_error(reply: HelperResponse) -> io::Error {
     match reply {
         HelperResponse::Error(HelperError::Io { message }) => io::Error::other(message),
-        _ => io::Error::other("无效的终端响应"),
+        _ => io::Error::other("Invalid terminal response"),
     }
 }
 
@@ -704,7 +718,7 @@ exec /bin/sh -c "$payload"
 "#).arg("mock-ssh");
             std::future::ready(Ok(cmd))
         }).await?;
-        Ok(HelperClient::start(&host.target("Ubuntu"), child, notify))
+        Ok(HelperClient::start(&host.target("Ubuntu2"), child, notify))
     }
 
     #[tokio::test]
@@ -753,7 +767,7 @@ exec /bin/sh -c "$payload"
         let mut cmd = Command::new(helper_path());
         cmd.env("HERDR_CONFIG_PATH", "/nonexistent/lightty-test/config.toml");
         let child = probe(cmd).await.unwrap().unwrap();
-        Arc::new(HelperClient::start("Ubuntu", child, notify))
+        Arc::new(HelperClient::start("Ubuntu2", child, notify))
     }
 
     fn binary_sink() -> (
@@ -763,7 +777,7 @@ exec /bin/sh -c "$payload"
         let (tx, rx) = mpsc::unbounded_channel();
         let sink = Channel::new(move |body| {
             let InvokeResponseBody::Raw(bytes) = body else {
-                panic!("终端输出被转为 JSON")
+                panic!("terminal output was serialized as JSON")
             };
             assert!((1..=protocol::MAX_CHUNK).contains(&bytes.len()));
             tx.send(bytes).unwrap();
@@ -818,7 +832,7 @@ exec /bin/sh -c "$payload"
             assert!(output.contains(&255));
             assert_eq!(event.recv().await.unwrap(), HelperEvent::PtyExited { pty_id: id, exit_code: Some(7), signal: None });
             client.shutdown().await.unwrap();
-        }).await.expect("终端通道超时");
+        }).await.expect("terminal channel timed out");
     }
 
     #[tokio::test]
@@ -923,7 +937,7 @@ exec /bin/sh -c "$payload"
     async fn attachments_events_concurrent_calls_and_eof() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let path = guest(&dir.path().join("large.txt"));
-        let content = "目录和内容\n".repeat(52000);
+        let content = "dir-and-body-\u{20AC}\n".repeat(52000);
         let (events, mut event) = mpsc::channel(8);
         let client = local(move |e| {
             let _ = events.try_send(e);
@@ -963,11 +977,11 @@ exec /bin/sh -c "$payload"
             panic!()
         };
         assert_eq!(body, content);
-        // 临时文件写入与最终重命名可能跨越两次去抖窗口。
+        // Temp file write and final rename may span two debounce windows.
         timeout(Duration::from_secs(2), async {
             loop {
                 let HelperEvent::FsChanged { dirs, paths } = event.recv().await.unwrap() else {
-                    panic!("预期文件变更事件")
+                    panic!("expected file change event")
                 };
                 assert_eq!(dirs, [guest(dir.path())]);
                 if paths.contains(&path) {
@@ -976,7 +990,7 @@ exec /bin/sh -c "$payload"
             }
         })
         .await
-        .expect("未收到目标文件的变更通知");
+        .expect("did not receive change notification for target file");
         let start = Instant::now();
         client.shutdown().await.unwrap();
         assert!(start.elapsed() < Duration::from_millis(100));

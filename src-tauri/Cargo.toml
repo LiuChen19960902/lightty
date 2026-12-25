@@ -2,10 +2,6 @@
 name = "lightty"
 version.workspace = true
 edition.workspace = true
-authors.workspace = true
-description.workspace = true
-license-file.workspace = true
-repository.workspace = true
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

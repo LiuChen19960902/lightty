@@ -67,7 +67,7 @@ fn login() -> io::Result<Login> {
     let shell = [shell, &fallback, "/bin/bash", "/bin/sh"]
         .into_iter()
         .find(|path| executable(path))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "没有可执行的登录 Shell"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no executable login shell found"))?;
     Ok(Login {
         user,
         home,
@@ -79,7 +79,7 @@ fn size(cols: u16, rows: u16, xpixel: u16, ypixel: u16) -> io::Result<Winsize> {
     if cols == 0 || rows == 0 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "终端行列数必须大于零",
+            "terminal columns and rows must be greater than zero",
         ));
     }
     Ok(Winsize {
@@ -92,10 +92,10 @@ fn size(cols: u16, rows: u16, xpixel: u16, ypixel: u16) -> io::Result<Winsize> {
 
 fn child_setup() -> io::Result<()> {
     process::setsid()?;
-    // Command 已将从端复制至 0、1、2。fork 后只能调用异步信号安全的操作。
+    // Command already dup'd the slave onto 0, 1, 2. Only async-signal-safe calls are allowed after fork.
     unsafe {
         process::ioctl_tiocsctty(BorrowedFd::borrow_raw(0))?;
-        // 即使调用者传入未标记的额外 fd，也不让登录 Shell 继承它们。
+        // Ensure the login shell never inherits extra unmarked fds from the caller.
         libc::syscall(
             libc::SYS_close_range,
             3u32,
@@ -199,7 +199,7 @@ impl Session {
         {
             cmd.env("LANG", "C.UTF-8");
         }
-        // 环境、参数和描述符均在父进程准备，子进程只建立控制终端并重置信号。
+        // Environment, arguments, and descriptors are prepared in the parent; the child only acquires the controlling TTY and resets signals.
         unsafe {
             cmd.pre_exec(child_setup);
         }
@@ -244,7 +244,7 @@ impl Session {
         }
         let now = Instant::now();
         if activity {
-            // 每次 I/O 活动都从当前时刻起顺延 150ms 尾沿复查，避免前一次检查残留的节流窗口截断本次 cd。
+            // Defer a trailing-edge check 150 ms after every I/O burst so prior throttle windows never swallow a cd.
             self.cwd_due = Some(now + Duration::from_millis(150));
             if self
                 .last_cwd_check
@@ -330,7 +330,7 @@ impl Session {
         if let Some(status) = child.try_wait()? {
             return exited(id, status);
         }
-        // 作业控制可能让前台程序使用独立进程组。先挂断它，给 Shell 回收作业的机会。
+        // Job control may place the foreground process in its own process group. Hang it up first so the shell can reap it.
         if let Ok(fg) = tcgetpgrp(&master)
             && fg != group
             && fg != Pid::INIT
@@ -400,7 +400,7 @@ impl Control {
     pub fn send(&self, action: Action) -> io::Result<()> {
         self.actions
             .send(action)
-            .map_err(|_| io::Error::other("终端管理器已停止"))?;
+            .map_err(|_| io::Error::other("terminal manager stopped"))?;
         self.wake()
     }
 
@@ -450,7 +450,7 @@ impl Pool {
     }
 
     fn emit(&self, mut frame: Frame) {
-        // 宿主可同时停读 stdout 并关闭 stdin，不能因写队列已满耽误回收。
+        // The host may stop reading stdout and close stdin simultaneously; never let a full output queue delay cleanup.
         while self.stopped.is_empty() {
             match self.out.send_timeout(frame, Duration::from_millis(5)) {
                 Ok(()) => break,
@@ -494,7 +494,7 @@ impl Pool {
             }
             Action::Resize(req, id, cols, rows, xpixel, ypixel) => {
                 let result = find(id)
-                    .ok_or_else(|| io::Error::other("终端已退出"))
+                    .ok_or_else(|| io::Error::other("terminal has exited"))
                     .and_then(|i| {
                         tcsetwinsize(&self.sessions[i].master, size(cols, rows, xpixel, ypixel)?)?;
                         Ok(HelperResponse::Ack)
@@ -554,7 +554,7 @@ impl Pool {
             let mut fds = vec![PollFd::new(&*self.wake, PollFlags::IN)];
             let mut indices = Vec::with_capacity(self.sessions.len());
             for (i, s) in self.sessions.iter().enumerate() {
-                // 已退出的 pidfd 和挂断的主端会持续就绪。这里只等宿主归还额度。
+                // An exited pidfd and hung-up master stay readable; wait only for the host to return credit.
                 if s.draining && s.credit == 0 && ioctl_fionread(&s.master).unwrap_or(0) != 0 {
                     continue;
                 }
@@ -574,7 +574,7 @@ impl Pool {
             if !ready[0].is_empty() {
                 read(&*self.wake, &mut [0; 8])?;
             }
-            // 每轮每个终端最多发一帧。倒序删除不会改变尚未处理的下标。
+            // Emit at most one frame per terminal per poll turn. Reverse removal preserves unvisited indices.
             for (i, pair) in indices.into_iter().zip(ready[1..].chunks_exact(2)).rev() {
                 let events = pair[0];
                 let dead = !pair[1].is_empty();

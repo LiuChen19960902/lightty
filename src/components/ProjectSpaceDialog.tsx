@@ -19,6 +19,7 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const projectName = name ?? basename(path);
+  const { t } = store;
 
   function cancel() {
     store.projectDialog = false;
@@ -29,7 +30,8 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
     setError("");
     setBusy(true);
     try {
-      const dir = newFolder === undefined ? absolutePath(input) : await store.makeFolder(input, newFolder);
+      const dir =
+        newFolder === undefined ? absolutePath(input, store.lang) : await store.makeFolder(input, newFolder);
       const items = await store.folders(dir, showHidden);
       if (ticket !== sequence.current) return;
       setPath(dir);
@@ -54,8 +56,11 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
   return (
     <dialog className="project-dialog" ref={dialog} aria-labelledby="project-title" onCancel={cancel}>
       <header>
-        <strong id="project-title">新建项目{store.space.remote && " · " + store.ready!.distro}</strong>
-        <button aria-label="关闭对话框" onClick={cancel}>
+        <strong id="project-title">
+          {t.newProject}
+          {store.space.remote && " · " + store.ready!.distro}
+        </strong>
+        <button aria-label={t.closeDialog} onClick={cancel}>
           <X />
         </button>
       </header>
@@ -68,26 +73,26 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
       >
         <button
           type="button"
-          title="上一级"
+          title={t.parentDirectory}
           disabled={path === "/"}
           onClick={() => void browse(parent(path))}
         >
           <ArrowUp />
         </button>
         <input
-          aria-label="项目目录"
+          aria-label={t.projectDirectory}
           required
           spellCheck={false}
           value={address}
           onFocus={(e) => e.target.select()}
           onChange={(e) => setAddress(e.target.value)}
         />
-        <button title="转到目录">
+        <button title={t.goToDirectory}>
           <ArrowRight />
         </button>
         <button
           type="button"
-          title="显示隐藏文件"
+          title={t.showHiddenFiles}
           aria-pressed={hidden}
           onClick={() => void browse(path, !hidden)}
         >
@@ -95,7 +100,7 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
         </button>
       </form>
       <Bookmarks store={store} path={path} go={(dir) => void browse(dir)} />
-      <div className="picker-list" ref={list} aria-label="子目录" aria-busy={busy}>
+      <div className="picker-list" ref={list} aria-label={t.subdirectories} aria-busy={busy}>
         {entries.map((entry) => (
           <button key={entry.path} title={entry.path} onClick={() => void browse(entry.path)}>
             <FolderTypeIcon name={entry.name} open={false} />
@@ -103,12 +108,12 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
             <ChevronRight />
           </button>
         ))}
-        {!entries.length && !error && <div className="empty">{busy ? "正在读取…" : "没有子目录"}</div>}
+        {!entries.length && !error && <div className="empty">{busy ? t.loading : t.noSubdirectories}</div>}
       </div>
       {folder === undefined ? (
         <button className="add-folder" disabled={busy || path !== address} onClick={() => setFolder("")}>
           <FolderPlus />
-          新建文件夹
+          {t.newFolder}
         </button>
       ) : (
         <form
@@ -121,8 +126,8 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
           <FolderPlus />
           <input
             autoFocus
-            aria-label="新文件夹名称"
-            placeholder="文件夹名称"
+            aria-label={t.newFolderName}
+            placeholder={t.folderNamePlaceholder}
             required
             value={folder}
             onChange={(e) => setFolder(e.target.value)}
@@ -134,10 +139,10 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
               setError("");
             }}
           >
-            取消
+            {t.cancel}
           </button>
           <button className="primary" disabled={busy || path !== address || !folder.trim()}>
-            创建并进入
+            {t.createAndEnter}
           </button>
         </form>
       )}
@@ -153,7 +158,7 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
         }}
       >
         <label className="project-name">
-          项目名称
+          {t.projectName}
           <input required value={projectName} onChange={(e) => setName(e.target.value)} />
         </label>
         <footer>
@@ -161,13 +166,13 @@ export function ProjectSpaceDialog({ store }: { store: WorkspaceStore }) {
             {path}
           </span>
           <button type="button" onClick={cancel}>
-            取消
+            {t.cancel}
           </button>
           <button
             className="primary"
             disabled={busy || !!error || path !== address || !projectName.trim() || folder !== undefined}
           >
-            创建项目
+            {t.createProject}
           </button>
         </footer>
       </form>

@@ -70,7 +70,7 @@ export function encodeTerminalKey(
 
   const mod = 1 + (event.shiftKey ? 1 : 0) + (event.altKey ? 2 : 0) + (event.ctrlKey ? 4 : 0);
 
-  // mosh-server 会剥离 Kitty 协商，因此带修饰的 Enter 始终保留 CSI u / modifyOtherKeys 回退。
+  // mosh-server strips Kitty negotiation, so modified Enter always keeps the CSI u / modifyOtherKeys fallback.
   if (event.key === "Enter") {
     if (mod === 1) return kittyFlags & 8 ? "\x1b[13u" : undefined;
     if (!kittyFlags && modifyOtherKeys >= 1) return `\x1b[27;${mod};13~`;
@@ -87,7 +87,7 @@ export function encodeTerminalKey(
     }
     if (event.key === "Tab") {
       if (mod === 1) return reportAll ? "\x1b[9u" : undefined;
-      // 保留普通 Shift+Tab 的传统序列以兼容未启用 Kitty 的子程序；带 Ctrl/Alt 时走 CSI u。
+      // Preserve legacy Shift+Tab for programs without Kitty enabled; use CSI u when Ctrl/Alt is held.
       if (mod === 2 && !reportAll) return undefined;
       return `\x1b[9;${mod}u`;
     }
@@ -138,10 +138,10 @@ export function modifiedEnter(event: Key, kittyFlags = 0, modifyOtherKeys = 0): 
 }
 
 /**
- * xterm.js 在未开启鼠标追踪时（如 mosh 或普通 shell），若尚无选区却按住 Shift+左键按下，
- * 会进入 _handleIncrementalClick 并因 selectionStart 为空直接返回，导致无法拖拽选中。
- * 此处仅在无选区且 mouseTrackingMode === "none" 时剥离 shiftKey 以正常起选；
- * 开启鼠标追踪时保留 shiftKey 触发原生强制选区，已有选区时保留 Shift+单击扩展选区。
+ * When mouse tracking is off (e.g. mosh or plain shell) and there is no active selection,
+ * Shift+left-mousedown in xterm.js enters _handleIncrementalClick and bails because selectionStart
+ * is empty, preventing drag selection. Strip shiftKey only when mouseTrackingMode === "none" and
+ * no selection exists; preserve shiftKey to bypass mouse tracking or extend an existing selection.
  */
 export function shouldNormalizeShiftSelection(
   event: Pick<MouseEvent, "button" | "shiftKey" | "ctrlKey" | "metaKey">,
@@ -159,9 +159,10 @@ export function shouldNormalizeShiftSelection(
 }
 
 /**
- * xterm.js 在 ?1003h (any) 模式下，松开左键后的无按键悬停 mousemove 会以 isUserInput=true
- * 触发 triggerDataEvent -> onUserInput -> SelectionService.clearSelection()，导致选区一松手就消失。
- * 存在本地选区且未按住鼠标按键时暂缓向终端上报悬停移动，复制或取消选区后立即恢复。
+ * Under ?1003h (any) mouse tracking, hover mousemove after releasing left-click fires
+ * triggerDataEvent(isUserInput=true) -> onUserInput -> SelectionService.clearSelection(),
+ * clearing the selection immediately on mouseup. Suppress hover reports while a local selection
+ * exists with no mouse buttons pressed, resuming as soon as selection is copied or cleared.
  */
 export function shouldSuppressHoverMouseReport(
   event: Pick<MouseEvent, "buttons">,
@@ -172,8 +173,9 @@ export function shouldSuppressHoverMouseReport(
 }
 
 /**
- * 终端存在选区时，Ctrl+C（无论是否按住 Shift）直接复制选区，避免松开 Shift 后按 Ctrl+C 误发 SIGINT。
- * 无选区时返回 false，保持 Ctrl+C 透传 ^C、Ctrl+Shift+C 透传给 TUI。
+ * When a terminal selection exists, Ctrl+C (with or without Shift) copies it instead of sending
+ * SIGINT if Shift is released early. Without a selection, return false so Ctrl+C sends ^C and
+ * Ctrl+Shift+C passes through to TUIs.
  */
 export function shouldCopySelectionOnKey(event: Key, hasSelection: boolean): boolean {
   return (
@@ -199,7 +201,7 @@ export type ShortcutAction =
 export function shortcut(event: Key, terminal: boolean): ShortcutAction | undefined {
   if (!event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
   const code = event.code ?? "";
-  // 终端字号缩放：支持主键盘与小键盘；刻意保留 Ctrl+Shift+- (Ctrl+_) 给终端撤销。
+  // Terminal font zoom: supports main keyboard and numpad; deliberately reserves Ctrl+Shift+- (Ctrl+_) for terminal undo.
   if (code === "Equal" || code === "NumpadAdd" || (!event.shiftKey && event.key === "=") || event.key === "+")
     return "zoom-in";
   if ((!event.shiftKey && (code === "Minus" || event.key === "-")) || code === "NumpadSubtract")
@@ -234,7 +236,7 @@ function decodeBase64Utf8(raw: string): string | undefined {
   }
 }
 
-/** 解析 OSC 52 剪贴板写入序列（仅允许写入，拒绝 "?" 剪贴板读取查询）。 */
+/** Parse OSC 52 clipboard write sequence (write-only; rejects "?" clipboard read queries). */
 export function parseOsc52(payload: string): string | undefined {
   const sep = payload.indexOf(";");
   if (sep < 0) return undefined;
@@ -252,14 +254,14 @@ function cleanNoticeText(text: string) {
   return text.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, "").trim();
 }
 
-/** 解析 OSC 9 通知（自动忽略 ConEmu/Windows Terminal 的 9;4 进度条序列）。 */
+/** Parse OSC 9 notifications (automatically ignores ConEmu/Windows Terminal 9;4 progress sequences). */
 export function parseOsc9(payload: string): TerminalNotification | undefined {
   if (/^4;/.test(payload)) return undefined;
   const body = cleanNoticeText(payload);
   return body ? { title: "Lightty", body } : undefined;
 }
 
-/** 解析 Kitty OSC 99 分片桌面通知协议。 */
+/** Parse chunked Kitty OSC 99 desktop notification protocol. */
 export function createOsc99Parser() {
   const pending = new Map<string, { title: string; body: string }>();
   return (payload: string): TerminalNotification | undefined => {
@@ -348,7 +350,7 @@ export function createTransport(
     bind(ptyId: number) {
       if (disposed) return;
       id = ptyId;
-      // 提示符和键盘输入都可能早于创建响应。
+      // Both prompt output and keyboard input may arrive before the spawn response.
       flush();
       for (const data of pending) input(data);
       pending.length = 0;

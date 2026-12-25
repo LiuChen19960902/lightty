@@ -95,7 +95,7 @@ export function SharedCodeMirror({
   useLayoutEffect(() => {
     const view = editor.current!;
     if (!tab || tab.diff || tab.service || tab.meta.status === "binary" || tab.meta.status === "too_large") {
-      // 切到无文件的空间时，尚未执行的补全回调仍会读取当前状态。
+      // When switching to a space without open files, pending completion callbacks may still read current state.
       view.setState(EditorState.create({ extensions: [basicSetup, EditorView.editable.of(false)] }));
       position("");
       return;
@@ -114,7 +114,7 @@ export function SharedCodeMirror({
           EditorState.tabSize.of(2),
           EditorState.readOnly.of(!writable(tab)),
           EditorView.editable.of(writable(tab)),
-          EditorView.contentAttributes.of({ "aria-label": "代码编辑器", spellcheck: "false" }),
+          EditorView.contentAttributes.of({ "aria-label": "Code Editor", spellcheck: "false" }),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) store.edit(tab, update.state.doc);
             if (update.selectionSet || update.docChanged) position(cursor(update.state));

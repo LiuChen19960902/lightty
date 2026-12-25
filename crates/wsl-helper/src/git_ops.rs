@@ -22,7 +22,7 @@ fn git(dir: &Path) -> Command {
 fn clean_rel_path(rel_path: &str) -> Result<&str, HelperError> {
     if rel_path.is_empty() || rel_path.contains('\0') {
         return Err(HelperError::Io {
-            message: "无效的仓库相对路径".into(),
+            message: "invalid repository relative path".into(),
         });
     }
     let path = Path::new(rel_path);
@@ -32,7 +32,7 @@ fn clean_rel_path(rel_path: &str) -> Result<&str, HelperError> {
             .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
     {
         return Err(HelperError::Io {
-            message: "相对路径不能越出仓库根目录".into(),
+            message: "relative path must stay within repository root".into(),
         });
     }
     Ok(rel_path)
@@ -93,7 +93,7 @@ pub fn status(path: &GuestPosixPath) -> Result<GitStatusOutcome, HelperError> {
         }
         Err(e) => {
             return Err(HelperError::Io {
-                message: format!("无法运行 git：{e}"),
+                message: format!("failed to run git: {e}"),
             });
         }
     };
@@ -107,7 +107,7 @@ pub fn status(path: &GuestPosixPath) -> Result<GitStatusOutcome, HelperError> {
         .args(["status", "--porcelain=v1", "-z", "-unormal", "--branch"])
         .output()
         .map_err(|e| HelperError::Io {
-            message: format!("无法读取 git status：{e}"),
+            message: format!("failed to read git status: {e}"),
         })?;
     if !out.status.success() {
         return Err(HelperError::Io {
@@ -135,7 +135,7 @@ pub fn status(path: &GuestPosixPath) -> Result<GitStatusOutcome, HelperError> {
         let x = raw[0] as char;
         let y = raw[1] as char;
         let rel_path = String::from_utf8_lossy(&raw[3..]).into_owned();
-        // 在 -z 模式下，重命名/复制条目后紧跟原始路径 token。
+        // In -z mode, rename/copy entries are immediately followed by the original path token.
         let old_rel_path = if matches!(x, 'R' | 'C') || matches!(y, 'R' | 'C') {
             tokens
                 .next()
@@ -206,7 +206,7 @@ pub fn diff(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| HelperError::Io {
-            message: format!("无法读取 git diff：{e}"),
+            message: format!("failed to start git diff: {e}"),
         })?;
     let mut stdout = child.stdout.take().unwrap();
     let mut buf = Vec::new();
@@ -215,7 +215,7 @@ pub fn diff(
     loop {
         use std::io::Read;
         let n = stdout.read(&mut chunk).map_err(|e| HelperError::Io {
-            message: format!("读取 git diff 失败：{e}"),
+            message: format!("failed to read git diff: {e}"),
         })?;
         if n == 0 {
             break;
@@ -230,9 +230,9 @@ pub fn diff(
         }
     }
     let status = child.wait().map_err(|e| HelperError::Io {
-        message: format!("等待 git diff 退出失败：{e}"),
+        message: format!("failed waiting for git diff: {e}"),
     })?;
-    // git diff --no-index 在存在差异时返回退出码 1；主动截断终止时视为正常。
+    // `git diff --no-index` exits with code 1 when differences exist; deliberate truncation kill is also normal.
     let ok = truncated || status.success() || (untracked && status.code() == Some(1));
     if !ok {
         let mut err = String::new();
@@ -243,7 +243,7 @@ pub fn diff(
         let stderr = err.trim().to_owned();
         return Err(HelperError::Io {
             message: if stderr.is_empty() {
-                format!("git diff 失败 ({status})")
+                format!("git diff failed ({status})")
             } else {
                 stderr
             },
@@ -295,16 +295,16 @@ mod tests {
         let p = dir.path();
         run_git(p, &["init", "-b", "main"]);
         fs::write(p.join("alpha.txt"), "line1\nline2\n").unwrap();
-        fs::write(p.join("中文 文件.txt"), "old\n").unwrap();
+        fs::write(p.join("caf\u{00E9} file.txt"), "old\n").unwrap();
         run_git(p, &["add", "."]);
         run_git(p, &["commit", "-m", "init"]);
 
-        // 1. 修改已跟踪文件（工作区）
+        // 1. Modify tracked file in worktree
         fs::write(p.join("alpha.txt"), "line1\nline2-changed\nline3\n").unwrap();
-        // 2. 修改并暂存中文文件名
-        fs::write(p.join("中文 文件.txt"), "old\nnew-staged\n").unwrap();
-        run_git(p, &["add", "中文 文件.txt"]);
-        // 3. 新建未跟踪文件
+        // 2. Modify and stage non-ASCII filename with space
+        fs::write(p.join("caf\u{00E9} file.txt"), "old\nnew-staged\n").unwrap();
+        run_git(p, &["add", "caf\u{00E9} file.txt"]);
+        // 3. Create untracked file
         fs::write(p.join("fresh.rs"), "fn main() {}\n").unwrap();
 
         let root = GuestPosixPath::try_from(p.to_str().unwrap()).unwrap();
@@ -318,13 +318,13 @@ mod tests {
         assert!(d_work.diff.contains("-line2") && d_work.diff.contains("+line2-changed"));
         assert!(!d_work.is_binary && !d_work.truncated);
 
-        let d_staged = diff(&root, "中文 文件.txt", true, false).unwrap();
+        let d_staged = diff(&root, "caf\u{00E9} file.txt", true, false).unwrap();
         assert!(d_staged.diff.contains("+new-staged"));
 
         let d_untracked = diff(&root, "fresh.rs", false, true).unwrap();
         assert!(d_untracked.diff.contains("+fn main() {}"));
 
-        // 越界相对路径必须被拒绝
+        // Out-of-bounds relative path must be rejected
         assert!(diff(&root, "../etc/passwd", false, false).is_err());
     }
 }

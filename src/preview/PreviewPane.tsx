@@ -49,24 +49,25 @@ export function PreviewPane({ store, tab }: { store: WorkspaceStore; tab: Tab })
   }, [distro, workspace, file, root, attempt, store]);
   const external = (url: string) => store.run(invoke("open_external_url", { url }));
   const src = session?.url + "?v=" + tab.rev;
-  const image = { src, size: tab.meta.size, name: basename(file) };
+  const { t } = store;
+  const image = { src, size: tab.meta.size, name: basename(file), lang: store.lang };
   return (
     <section className="preview">
       <div className="preview-bar">
         <FolderOpen />
-        <span title={session?.preview_root}>{session?.preview_root ?? "预览根目录"}</span>
+        <span title={session?.preview_root}>{session?.preview_root ?? t.previewRoot}</span>
         <select
-          title="切换预览根目录"
-          aria-label="切换预览根目录"
+          title={t.switchPreviewRoot}
+          aria-label={t.switchPreviewRoot}
           value={root}
           onChange={(e) => setRoot(e.target.value)}
         >
-          <option value="auto">自动</option>
-          <option value="workspace">工作区</option>
-          <option value="parent">文件目录</option>
+          <option value="auto">{t.previewRootAuto}</option>
+          <option value="workspace">{t.previewRootWorkspace}</option>
+          <option value="parent">{t.previewRootParent}</option>
         </select>
         <button
-          title="刷新预览"
+          title={t.refreshPreview}
           onClick={() => {
             if (error) setAttempt((x) => x + 1);
             else {
@@ -77,17 +78,17 @@ export function PreviewPane({ store, tab }: { store: WorkspaceStore; tab: Tab })
         >
           <RefreshCw />
         </button>
-        <button title="在系统默认浏览器中打开" disabled={!session} onClick={() => external(src)}>
+        <button title={t.openInDefaultBrowser} disabled={!session} onClick={() => external(src)}>
           <ExternalLink />
         </button>
       </div>
       {error ? (
         <p className="notice">{error}</p>
       ) : !session ? (
-        <p className="notice">正在加载预览…</p>
+        <p className="notice">{t.loadingPreview}</p>
       ) : (
         <>
-          {tab.preview === "html" && <HtmlPreview src={src} />}
+          {tab.preview === "html" && <HtmlPreview src={src} title={t.htmlLivePreview} />}
           {tab.preview === "svg" && <SvgSplitPreview {...image} />}
           {tab.preview === "image" && <ImagePreview {...image} />}
           {tab.preview === "markdown" && (

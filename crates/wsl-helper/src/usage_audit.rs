@@ -1,4 +1,9 @@
-use crate::usage_risk::{RiskLevel, evaluate_tool_risk};
+use crate::local_config::LocalConfig;
+use crate::usage_risk::{RiskLevel, evaluate_tool_risk_with_wrapper};
+use crate::usage_singbox::{
+    SingBoxDomainStat, SingBoxErrorEvent, SingBoxStore, SingBoxWindow, scan_singbox_log,
+    summarize as summarize_singbox,
+};
 use crate::usage_time::{
     default_usage_dir, file_mtime_unix, floor_char_boundary, home_dir_path, load_json, now_unix,
     null_as_default, parse_rfc3339_unix, save_json_atomic,
@@ -11,26 +16,50 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const STORE_VERSION: i32 = 3;
-const CURRENT_RISK_VERSION: i32 = 3;
+const STORE_VERSION: i32 = 4;
+const CURRENT_RISK_VERSION: i32 = 4;
 const MAX_PARAM_CHARS: usize = 24_000;
 const MAX_ERROR_SNIPPETS: usize = 280;
 
 #[derive(Debug, Clone)]
 pub struct AuditConfig {
     pub claude_dir: PathBuf,
+    pub singbox_log: Option<PathBuf>,
+    pub singbox_expected_tag: Option<String>,
+    pub browser_wrapper: Option<String>,
+    pub monthly_fixed_cost_usd: Option<f64>,
     pub store_path: PathBuf,
 }
 
 impl AuditConfig {
     pub fn default_config() -> Self {
         let dir = default_usage_dir();
-        let claude_dir = std::env::var_os("LIGHTTY_CLAUDE_DIR")
-            .filter(|v| !v.is_empty())
+        let local = LocalConfig::load_default();
+        let claude_dir = LocalConfig::resolve_env_str("LIGHTTY_CLAUDE_DIR", local.claude_dir.as_deref())
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir_path().join(".claude"));
+        let singbox_log =
+            LocalConfig::resolve_env_str("LIGHTTY_SINGBOX_LOG", local.singbox_log.as_deref())
+                .map(PathBuf::from);
+        let singbox_expected_tag = LocalConfig::resolve_env_str(
+            "LIGHTTY_SINGBOX_EXPECTED_TAG",
+            local.singbox_expected_tag.as_deref(),
+        );
+        let browser_wrapper = LocalConfig::resolve_env_str(
+            "LIGHTTY_BROWSER_WRAPPER",
+            local.browser_wrapper.as_deref(),
+        );
+        let monthly_fixed_cost_usd = std::env::var("LIGHTTY_MONTHLY_FIXED_COST_USD")
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .or(local.monthly_fixed_cost_usd);
         Self {
             claude_dir,
+            singbox_log,
+            singbox_expected_tag,
+            browser_wrapper,
+            monthly_fixed_cost_usd,
             store_path: dir.join("audit-store.json"),
         }
     }
@@ -208,6 +237,8 @@ pub struct Store {
     pub tool_calls: HashMap<String, ToolCallRecord>,
     #[serde(default, deserialize_with = "null_as_default")]
     pub tool_order: Vec<String>,
+    #[serde(default)]
+    pub sing_box: SingBoxStore,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -227,11 +258,29 @@ pub struct OverviewStats {
     pub cache_hit_pct: f64,
     pub thinking_pct: f64,
     pub total_cost_usd: f64,
+    #[serde(default)]
+    pub payback_ratio: f64,
+    #[serde(default)]
+    pub payback_months: usize,
     pub high_risk_count: usize,
     pub medium_risk_count: usize,
     pub low_risk_count: usize,
     pub browser_calls_count: usize,
     pub browser_bypass_count: usize,
+    #[serde(default)]
+    pub sing_box_enabled: bool,
+    #[serde(default)]
+    pub sing_box_total_conns: usize,
+    #[serde(default)]
+    pub sing_box_non_compliant_count: usize,
+    #[serde(default)]
+    pub sing_box_anthropic_conns: usize,
+    #[serde(default)]
+    pub sing_box_browser_conns: usize,
+    #[serde(default)]
+    pub sing_box_error_count: usize,
+    #[serde(default)]
+    pub sing_box_last_iface: String,
     pub first_event_unix: i64,
     pub last_event_unix: i64,
 }
@@ -279,6 +328,12 @@ pub struct DashboardPayload {
     pub timeline: Vec<TimelinePoint>,
     pub sessions: Vec<SessionRecord>,
     pub tool_calls: Vec<ToolCallRecord>,
+    #[serde(default)]
+    pub sing_box_domains: Vec<SingBoxDomainStat>,
+    #[serde(default)]
+    pub sing_box_windows: Vec<SingBoxWindow>,
+    #[serde(default)]
+    pub sing_box_alerts: Vec<SingBoxErrorEvent>,
 }
 
 fn new_empty_store() -> Store {
@@ -334,7 +389,11 @@ fn walk_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn scan_claude_projects(claude_dir: &Path, store: &mut Store) -> bool {
+fn scan_claude_projects(
+    claude_dir: &Path,
+    browser_wrapper: Option<&str>,
+    store: &mut Store,
+) -> bool {
     let projects_dir = claude_dir.join("projects");
     let mut files = Vec::new();
     walk_jsonl_files(&projects_dir, &mut files);
@@ -361,7 +420,8 @@ fn scan_claude_projects(claude_dir: &Path, store: &mut Store) -> bool {
             continue;
         }
         let offset = if size < cur.offset { 0 } else { cur.offset };
-        let (new_offset, parsed) = parse_claude_jsonl(&full_path, &rel, offset, store);
+        let (new_offset, parsed) =
+            parse_claude_jsonl(&full_path, &rel, offset, claude_dir, browser_wrapper, store);
         store.files.insert(
             rel,
             FileCursor {
@@ -456,7 +516,14 @@ struct RawAssistantMsg {
     content: Vec<RawContentItem>,
 }
 
-fn parse_claude_jsonl(full_path: &Path, rel: &str, offset: i64, store: &mut Store) -> (i64, bool) {
+fn parse_claude_jsonl(
+    full_path: &Path,
+    rel: &str,
+    offset: i64,
+    claude_dir: &Path,
+    browser_wrapper: Option<&str>,
+    store: &mut Store,
+) -> (i64, bool) {
     let Ok(mut file) = File::open(full_path) else {
         return (offset, false);
     };
@@ -464,7 +531,7 @@ fn parse_claude_jsonl(full_path: &Path, rel: &str, offset: i64, store: &mut Stor
     let parts: Vec<&str> = rel.split('/').collect();
     let proj_slug = parts
         .first()
-        .map(|s| decode_project_slug(s))
+        .map(|s| decode_project_slug(s, claude_dir))
         .unwrap_or_default();
     let is_sub = rel.contains("/subagents/");
     let (default_session_id, default_agent_id) = if is_sub && parts.len() >= 4 {
@@ -598,7 +665,7 @@ fn parse_claude_jsonl(full_path: &Path, rel: &str, offset: i64, store: &mut Stor
                         continue;
                     }
                     let input_map = blk.input.unwrap_or_default();
-                    let eval = evaluate_tool_risk(&blk.name, &input_map);
+                    let eval = evaluate_tool_risk_with_wrapper(&blk.name, &input_map, browser_wrapper);
                     let params_pretty = format_tool_params(&blk.name, &input_map);
                     let tc = ToolCallRecord {
                         id: blk.id.clone(),
@@ -649,17 +716,29 @@ pub fn collect(cfg: &AuditConfig) -> DashboardPayload {
     let started = Instant::now();
     let mut store = load_store(cfg);
 
-    let claude_changed = scan_claude_projects(&cfg.claude_dir, &mut store);
+    let claude_changed =
+        scan_claude_projects(&cfg.claude_dir, cfg.browser_wrapper.as_deref(), &mut store);
+
+    let (sb_enabled, sb_changed) = scan_singbox_log(
+        cfg.singbox_log.as_deref(),
+        cfg.singbox_expected_tag.as_deref(),
+        &mut store.sing_box,
+    );
 
     store.updated_at_unix = now_unix();
-    if claude_changed && !cfg.store_path.as_os_str().is_empty() {
+    if (claude_changed || sb_changed) && !cfg.store_path.as_os_str().is_empty() {
         let _ = save_json_atomic(&cfg.store_path, &store);
     }
 
-    build_payload(&mut store, cfg, started.elapsed().as_millis() as i64)
+    build_payload(&mut store, cfg, sb_enabled, started.elapsed().as_millis() as i64)
 }
 
-fn build_payload(store: &mut Store, cfg: &AuditConfig, scan_ms: i64) -> DashboardPayload {
+fn build_payload(
+    store: &mut Store,
+    cfg: &AuditConfig,
+    sing_box_enabled: bool,
+    scan_ms: i64,
+) -> DashboardPayload {
     for s in store.sessions.values_mut() {
         s.model_calls = 0;
         s.tool_calls = 0;
@@ -841,10 +920,24 @@ fn build_payload(store: &mut Store, cfg: &AuditConfig, scan_ms: i64) -> Dashboar
         0.0
     };
 
+    let (payback_ratio, payback_months) = match cfg.monthly_fixed_cost_usd {
+        Some(monthly) if monthly.is_finite() && monthly > 0.0 => {
+            let months = if first_unix > 0 && last_unix >= first_unix {
+                (((last_unix - first_unix) / (30 * 86_400)) as usize) + 1
+            } else {
+                1
+            };
+            (total_equiv_usd / ((months as f64) * monthly), months)
+        }
+        _ => (0.0, 0),
+    };
+
+    let sb = summarize_singbox(sing_box_enabled, &store.sing_box);
+
     DashboardPayload {
         generated_at_unix: now_unix(),
         scan_duration_ms: scan_ms,
-        data_source_info: format!("只读采集 {}", cfg.claude_dir.display()),
+        data_source_info: format!("Read-only scan {}", cfg.claude_dir.display()),
         overview: OverviewStats {
             total_sessions: sessions.len(),
             active_sessions,
@@ -860,11 +953,20 @@ fn build_payload(store: &mut Store, cfg: &AuditConfig, scan_ms: i64) -> Dashboar
             cache_hit_pct,
             thinking_pct,
             total_cost_usd: total_equiv_usd,
-            high_risk_count: high_risks,
+            payback_ratio,
+            payback_months,
+            high_risk_count: high_risks + sb.non_compliant_count,
             medium_risk_count: med_risks,
             low_risk_count: low_risks,
             browser_calls_count: browser_calls,
             browser_bypass_count: browser_bypass,
+            sing_box_enabled: sb.enabled,
+            sing_box_total_conns: sb.total_conns,
+            sing_box_non_compliant_count: sb.non_compliant_count,
+            sing_box_anthropic_conns: sb.anthropic_conns,
+            sing_box_browser_conns: sb.browser_conns,
+            sing_box_error_count: sb.error_count,
+            sing_box_last_iface: sb.last_iface,
             first_event_unix: first_unix,
             last_event_unix: last_unix,
         },
@@ -872,6 +974,9 @@ fn build_payload(store: &mut Store, cfg: &AuditConfig, scan_ms: i64) -> Dashboar
         timeline,
         sessions,
         tool_calls,
+        sing_box_domains: sb.domains,
+        sing_box_windows: sb.windows,
+        sing_box_alerts: sb.alerts,
     }
 }
 
@@ -890,19 +995,27 @@ fn ensure_session<'a>(store: &'a mut Store, id: &str, proj: &str) -> &'a mut Ses
     sess
 }
 
-fn decode_project_slug(slug: &str) -> String {
-    let home = home_dir_path();
-    let home_slug = home
-        .to_string_lossy()
-        .trim_end_matches('/')
-        .replace('/', "-");
-    if !home_slug.is_empty() {
-        if slug == home_slug {
-            return "~".into();
-        }
-        let prefix = format!("{home_slug}-");
-        if let Some(rest) = slug.strip_prefix(&prefix) {
-            return format!("~/{}", rest.replace("--", "/."));
+fn decode_project_slug(slug: &str, claude_dir: &Path) -> String {
+    let mut candidate_homes = Vec::new();
+    if let Some(parent) = claude_dir.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        candidate_homes.push(parent.to_path_buf());
+    }
+    candidate_homes.push(home_dir_path());
+    for home in candidate_homes {
+        let home_slug = home
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .replace('/', "-");
+        if !home_slug.is_empty() {
+            if slug == home_slug {
+                return "~".into();
+            }
+            let prefix = format!("{home_slug}-");
+            if let Some(rest) = slug.strip_prefix(&prefix) {
+                return format!("~/{}", rest.replace("--", "/."));
+            }
         }
     }
     if let Some(rest) = slug.strip_prefix('-') {
@@ -1000,7 +1113,7 @@ fn truncate_string(s: &str, max_len: usize) -> String {
         return s.to_owned();
     }
     let cut = floor_char_boundary(s, max_len);
-    format!("{}\n... [已截断，原始共 {} 字节]", &s[..cut], s.len())
+    format!("{}\n... [truncated, {} bytes total]", &s[..cut], s.len())
 }
 
 fn first_non_empty(a: &str, b: &str) -> String {
@@ -1133,6 +1246,10 @@ mod tests {
 
         let cfg = AuditConfig {
             claude_dir,
+            singbox_log: None,
+            singbox_expected_tag: None,
+            browser_wrapper: None,
+            monthly_fixed_cost_usd: None,
             store_path: tmp.path().join("audit-store.json"),
         };
         let mut svc = AuditService::new(cfg);
@@ -1153,5 +1270,89 @@ mod tests {
         let ids_str = svc.search_tool_ids_json("example timeout").unwrap();
         let ids: Vec<String> = serde_json::from_str(&ids_str).unwrap();
         assert_eq!(ids, vec!["tool-1"]);
+    }
+
+    #[test]
+    fn dual_state_singbox_isolation_audit_disables_cleanly_without_log_and_enables_when_configured() {
+        let tmp = tempdir().unwrap();
+        let user_home = tmp.path().join("sandbox-user");
+        let claude_dir = user_home.join(".claude");
+        let home_slug = user_home
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .replace('/', "-");
+        let proj = claude_dir.join("projects").join(format!("{home_slug}-work"));
+        fs::create_dir_all(&proj).unwrap();
+        fs::write(
+            proj.join("s1.jsonl"),
+            concat!(
+                r#"{"type":"cost-state","timestamp":"2026-12-01T00:00:00Z","sessionId":"s1","totalCostUSD":40.0}"#,
+                "\n",
+                r#"{"type":"assistant","timestamp":"2026-12-01T00:01:00Z","sessionId":"s1","cwd":"/tmp/work","message":{"id":"m1","model":"claude-opus-4-6","usage":{"input_tokens":100,"output_tokens":50},"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"curl https://api.anthropic.com/v1/messages"}}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        // State A: open-source default (no sing-box log configured) still audits ~/.claude normally
+        let open_payload = collect(&AuditConfig {
+            claude_dir: claude_dir.clone(),
+            singbox_log: None,
+            singbox_expected_tag: None,
+            browser_wrapper: None,
+            monthly_fixed_cost_usd: None,
+            store_path: tmp.path().join("open-store.json"),
+        });
+        assert_eq!(open_payload.overview.total_model_calls, 1);
+        assert_eq!(open_payload.overview.total_tool_calls, 1);
+        assert_eq!(open_payload.sessions[0].project, "~/work");
+        assert!(!open_payload.overview.sing_box_enabled);
+        assert_eq!(open_payload.overview.sing_box_total_conns, 0);
+        assert!(open_payload.sing_box_domains.is_empty());
+        assert_eq!(open_payload.overview.payback_ratio, 0.0);
+
+        // Missing sing-box log path also degrades cleanly without failing
+        let missing_payload = collect(&AuditConfig {
+            claude_dir: claude_dir.clone(),
+            singbox_log: Some(tmp.path().join("does-not-exist.log")),
+            singbox_expected_tag: Some("isolated-proxy".into()),
+            browser_wrapper: None,
+            monthly_fixed_cost_usd: None,
+            store_path: tmp.path().join("missing-store.json"),
+        });
+        assert!(!missing_payload.overview.sing_box_enabled);
+        assert_eq!(missing_payload.overview.sing_box_total_conns, 0);
+
+        // State B: configured sing-box isolation log parses egress, flags non-compliant tag, and computes payback
+        let sb_log = tmp.path().join("sing-box.log");
+        fs::write(
+            &sb_log,
+            concat!(
+                "-0700 2026-12-01 00:00:50 INFO [0 0ms] network: updated default interface eth0\n",
+                "-0700 2026-12-01 00:01:05 INFO [1 0ms] outbound/hysteria2[isolated-proxy]: outbound connection to api.anthropic.com:443\n",
+                "-0700 2026-12-01 00:01:10 INFO [2 0ms] outbound/direct[direct]: outbound connection to leak.example.com:443\n",
+            ),
+        )
+        .unwrap();
+        let isolated_payload = collect(&AuditConfig {
+            claude_dir,
+            singbox_log: Some(sb_log),
+            singbox_expected_tag: Some("isolated-proxy".into()),
+            browser_wrapper: None,
+            monthly_fixed_cost_usd: Some(20.0),
+            store_path: tmp.path().join("isolated-store.json"),
+        });
+        assert!(isolated_payload.overview.sing_box_enabled);
+        assert_eq!(isolated_payload.overview.sing_box_total_conns, 2);
+        assert_eq!(isolated_payload.overview.sing_box_non_compliant_count, 1);
+        assert_eq!(isolated_payload.overview.sing_box_anthropic_conns, 1);
+        assert_eq!(isolated_payload.overview.sing_box_last_iface, "eth0");
+        assert_eq!(isolated_payload.overview.high_risk_count, 1);
+        assert_eq!(isolated_payload.sing_box_domains.len(), 2);
+        assert_eq!(isolated_payload.sing_box_alerts.len(), 1);
+        assert_eq!(isolated_payload.sing_box_alerts[0].level, "CRITICAL");
+        assert_eq!(isolated_payload.sing_box_alerts[0].kind, "non_compliant_outbound");
+        assert!((isolated_payload.overview.payback_ratio - 2.0).abs() < 0.01);
+        assert_eq!(isolated_payload.overview.payback_months, 1);
     }
 }

@@ -1,8 +1,11 @@
-//! flags 的低位表示 RPC 后附原始数据。首帧对应字段留空，后接同 ID 的
-//! StreamChunk 和一个 StreamEnd。写入请求的 content 和读取响应的 content /
-//! preview_content 为 UTF-8 字节，DirList 的 entries 为 JSON 数组。
-//! 宿主用 write_request 连续发送一次请求（包括附件），不交织上传。
-//! 接收端按 ID 收集响应附件，结束成功后调用 attach_response 还原完整响应。
+//! The low bit of `flags` indicates raw attachment bytes following the RPC frame.
+//! The corresponding field in the head frame is left empty, followed by `StreamChunk`
+//! frames with the same ID and a single `StreamEnd`. `content` in write requests and
+//! `content` / `preview_content` in read responses are UTF-8 bytes; `entries` in
+//! `DirList` is a JSON array.
+//! The host uses `write_request` to send each request (including attachments) contiguously
+//! without interleaving uploads. The receiver collects response attachments by ID and
+//! calls `attach_response` on completion to reconstruct the full response.
 
 use crate::{
     DEFAULT_EDITABLE_BYTES, HelperError, HelperRequest, HelperResponse, MAX_STAGED_IMAGE_BYTES,
@@ -31,7 +34,7 @@ pub fn read_magic(mut reader: impl Read) -> io::Result<()> {
     let mut magic = [0; 8];
     reader.read_exact(&mut magic)?;
     if &magic != MAGIC {
-        return Err(invalid("WSL 助手握手魔数不匹配"));
+        return Err(invalid("WSL helper handshake magic mismatch"));
     }
     Ok(())
 }
@@ -60,7 +63,7 @@ impl TryFrom<u8> for FrameKind {
             5 => Ok(Self::PushEvent),
             6 => Ok(Self::PtyData),
             7 => Ok(Self::PtyWindow),
-            _ => Err(invalid("未知帧类型")),
+            _ => Err(invalid("unknown frame kind")),
         }
     }
 }
@@ -75,18 +78,18 @@ pub struct Frame {
 
 fn validate(kind: FrameKind, flags: u8, req_id: u32, len: usize) -> io::Result<()> {
     if matches!(kind, FrameKind::PtyData | FrameKind::PtyWindow) && (req_id == 0 || flags != 0) {
-        return Err(invalid("终端帧需要非零 ID 和空标志"));
+        return Err(invalid("terminal frames require a non-zero ID and empty flags"));
     }
     if (kind == FrameKind::PtyData && !(1..=MAX_CHUNK).contains(&len))
         || (kind == FrameKind::PtyWindow && len != 4)
     {
-        return Err(invalid("终端帧长度无效"));
+        return Err(invalid("invalid terminal frame length"));
     }
     if len > MAX_PAYLOAD || (kind == FrameKind::StreamChunk && len > MAX_CHUNK) {
-        return Err(invalid("负载超过帧大小限制"));
+        return Err(invalid("payload exceeds frame size limit"));
     }
     if kind == FrameKind::PushEvent && req_id != 0 {
-        return Err(invalid("推送事件的请求 ID 必须为 0"));
+        return Err(invalid("push event request ID must be 0"));
     }
     Ok(())
 }
@@ -122,7 +125,7 @@ impl Frame {
         }
     }
 
-    /// 仅在两个完整帧之间遇到 EOF 时返回 None。残缺帧返回 UnexpectedEof。
+    /// Returns `None` only when EOF is reached cleanly between frames. Partial frames return `UnexpectedEof`.
     pub fn read(mut reader: impl Read) -> io::Result<Option<Self>> {
         let mut header = [0; HEADER_LEN];
         if reader.read(&mut header[..1])? == 0 {
@@ -163,13 +166,13 @@ pub fn write_request(
     let attachment = match &mut request {
         HelperRequest::StageTempFile { data, .. } if !data.is_empty() => {
             if data.len() > MAX_STAGED_IMAGE_BYTES {
-                return Err(invalid("暂存文件超过大小上限"));
+                return Err(invalid("staged file exceeds size limit"));
             }
             Some(std::mem::take(data))
         }
         HelperRequest::WriteTextFile { content, .. } if content.len() > MAX_PAYLOAD => {
             if content.len() as u64 > DEFAULT_EDITABLE_BYTES {
-                return Err(invalid("写入文本超过编辑上限"));
+                return Err(invalid("text write exceeds editable size limit"));
             }
             Some(std::mem::take(content).into_bytes())
         }
@@ -191,10 +194,10 @@ pub fn write_request(
         return writer.flush();
     }
     let HelperRequest::WriteTextFile { content, .. } = &mut request else {
-        return Err(invalid("请求超过帧大小限制"));
+        return Err(invalid("request exceeds frame size limit"));
     };
     if content.len() as u64 > DEFAULT_EDITABLE_BYTES {
-        return Err(invalid("写入文本超过编辑上限"));
+        return Err(invalid("text write exceeds editable size limit"));
     }
     let bytes = std::mem::take(content).into_bytes();
     let mut head = Frame::json(FrameKind::RpcRequest, id, &request)?;
@@ -215,42 +218,42 @@ pub fn read_request(mut reader: impl Read) -> io::Result<Option<(u32, HelperRequ
 
 pub fn read_rpc(head: Frame, mut reader: impl Read) -> io::Result<(u32, HelperRequest)> {
     if head.kind != FrameKind::RpcRequest || head.flags & !FLAG_ATTACHMENT != 0 {
-        return Err(invalid("需要 RPC 请求帧"));
+        return Err(invalid("expected RPC request frame"));
     }
     let mut request = head.decode()?;
     if head.flags == FLAG_ATTACHMENT {
         let limit = match &request {
             HelperRequest::WriteTextFile { content, .. } => {
                 if !content.is_empty() {
-                    return Err(invalid("附件与内联文本冲突"));
+                    return Err(invalid("attachment conflicts with inline text"));
                 }
                 DEFAULT_EDITABLE_BYTES as usize
             }
             HelperRequest::StageTempFile { data, .. } => {
                 if !data.is_empty() {
-                    return Err(invalid("附件与内联数据冲突"));
+                    return Err(invalid("attachment conflicts with inline data"));
                 }
                 MAX_STAGED_IMAGE_BYTES
             }
-            _ => return Err(invalid("当前请求不支持附件")),
+            _ => return Err(invalid("attachments are not supported for this request")),
         };
         let mut bytes = Vec::new();
         loop {
-            let part = Frame::read(&mut reader)?.ok_or_else(|| invalid("请求附件不完整"))?;
+            let part = Frame::read(&mut reader)?.ok_or_else(|| invalid("incomplete request attachment"))?;
             if part.req_id != head.req_id || part.flags != 0 {
-                return Err(invalid("附件帧与请求不匹配"));
+                return Err(invalid("attachment frame does not match request"));
             }
             match part.kind {
                 FrameKind::StreamEnd if part.payload.is_empty() => break,
                 FrameKind::StreamChunk if bytes.len() + part.payload.len() <= limit => {
                     bytes.extend(part.payload)
                 }
-                _ => return Err(invalid("请求附件无效或超出大小上限")),
+                _ => return Err(invalid("invalid request attachment or size limit exceeded")),
             }
         }
         match &mut request {
             HelperRequest::WriteTextFile { content, .. } => {
-                *content = String::from_utf8(bytes).map_err(|_| invalid("写入文本必须为 UTF-8"))?;
+                *content = String::from_utf8(bytes).map_err(|_| invalid("written text must be valid UTF-8"))?;
             }
             HelperRequest::StageTempFile { data, .. } => {
                 *data = bytes;
@@ -288,7 +291,7 @@ pub fn response_parts(
         ) => std::mem::take(content).into_bytes(),
         HelperResponse::DirList { entries } => serde_json::to_vec(&std::mem::take(entries))?,
         HelperResponse::JsonPayload { json } => std::mem::take(json).into_bytes(),
-        _ => return Err(invalid("响应超过帧大小限制")),
+        _ => return Err(invalid("response exceeds frame size limit")),
     };
     let mut head = Frame::json(FrameKind::RpcResponse, id, &response)?;
     head.flags = FLAG_ATTACHMENT;
@@ -304,13 +307,13 @@ pub fn attach_response(response: &mut HelperResponse, body: Vec<u8>) -> io::Resu
                 ..
             },
         ) => {
-            *content = String::from_utf8(body).map_err(|_| invalid("文本附件不是 UTF-8"))?;
+            *content = String::from_utf8(body).map_err(|_| invalid("text attachment is not valid UTF-8"))?;
         }
         HelperResponse::DirList { entries } => *entries = serde_json::from_slice(&body)?,
         HelperResponse::JsonPayload { json } => {
-            *json = String::from_utf8(body).map_err(|_| invalid("JSON 附件不是 UTF-8"))?;
+            *json = String::from_utf8(body).map_err(|_| invalid("JSON attachment is not valid UTF-8"))?;
         }
-        _ => return Err(invalid("当前响应不接受附件")),
+        _ => return Err(invalid("response does not accept attachments")),
     }
     Ok(())
 }
@@ -442,7 +445,7 @@ mod tests {
             paths: vec![],
         };
         let error = HelperError::Io {
-            message: "中断".into(),
+            message: "interrupted".into(),
         };
         let frames = [
             Frame::json(FrameKind::RpcRequest, 1, &HelperRequest::GetEnvInfo).unwrap(),
@@ -498,7 +501,7 @@ mod tests {
     fn large_writes_split_and_rejoin_even_across_utf8_boundaries() {
         for content in [
             "text".to_owned(),
-            "好".repeat(100_000),
+            "\u{20AC}".repeat(100_000),
             "\u{1}".repeat(60_000),
         ] {
             let request = write_text(content);
@@ -568,7 +571,7 @@ mod tests {
                 entries: vec![entry; 3000],
             },
             HelperResponse::TextLoaded(TextLoadOutcome::Utf8 {
-                content: "文".repeat(100_000),
+                content: "\u{20AC}".repeat(100_000),
                 line_ending: LineEnding::Mixed,
                 has_bom: true,
                 size: 300003,

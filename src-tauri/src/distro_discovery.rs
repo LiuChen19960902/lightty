@@ -80,7 +80,7 @@ fn running_names(bytes: &[u8]) -> io::Result<HashSet<String>> {
         || bytes.ends_with(b"\n\0");
     let text = if wide {
         if !bytes.len().is_multiple_of(2) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "WSL 输出不完整"));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Incomplete WSL output"));
         }
         let units: Vec<_> = bytes
             .chunks_exact(2)
@@ -113,7 +113,7 @@ async fn running() -> io::Result<Vec<u8>> {
     .await??;
     if !output.status.success() {
         return Err(io::Error::other(format!(
-            "查询 WSL 状态失败 ({})",
+            "Failed to query WSL status ({})",
             output.status
         )));
     }
@@ -142,8 +142,8 @@ pub async fn list() -> io::Result<Vec<DistroInfo>> {
     merge(installed()?, running).await
 }
 
-/// 解析命令行参数中的 `--smoke-test`（支持 `--smoke-test=<发行版名>` 与 `--smoke-test <发行版名>`）。
-/// 返回 `None` 表示非冒烟模式；`Some(Ok(None))` 表示自动选择；`Some(Ok(Some(name)))` 表示显式指定。
+/// Parse `--smoke-test` from CLI args (supports `--smoke-test=<distro>` and `--smoke-test <distro>`).
+/// Returns `None` outside smoke-test mode, `Some(Ok(None))` for auto-selection, or `Some(Ok(Some(name)))` for explicit selection.
 #[cfg(any(windows, test))]
 pub fn smoke_test_request<I, S>(args: I) -> Option<io::Result<Option<String>>>
 where
@@ -158,7 +158,7 @@ where
             if raw.to_string_lossy().starts_with("--smoke-test=") {
                 return Some(Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "--smoke-test 参数包含无效 UTF-8 字符",
+                    "--smoke-test argument contains invalid UTF-8",
                 )));
             }
             continue;
@@ -168,7 +168,7 @@ where
             if name.is_empty() {
                 return Some(Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "--smoke-test= 后需提供发行版名",
+                    "--smoke-test= requires a distro name",
                 )));
             }
             Some(name.to_owned())
@@ -182,7 +182,7 @@ where
                         if name.is_empty() {
                             return Some(Err(io::Error::new(
                                 io::ErrorKind::InvalidInput,
-                                "--smoke-test 后需提供非空发行版名",
+                                "--smoke-test requires a non-empty distro name",
                             )));
                         }
                         Some(name)
@@ -190,7 +190,7 @@ where
                     None => {
                         return Some(Err(io::Error::new(
                             io::ErrorKind::InvalidInput,
-                            "--smoke-test 后的发行版名包含无效 UTF-8 字符",
+                            "distro name after --smoke-test contains invalid UTF-8",
                         )));
                     }
                 },
@@ -202,7 +202,7 @@ where
         if found.is_some() {
             return Some(Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "请勿重复指定 --smoke-test 参数",
+                "do not specify --smoke-test more than once",
             )));
         }
         found = Some(requested);
@@ -210,8 +210,8 @@ where
     found.map(Ok)
 }
 
-/// 选择冒烟测试目标发行版：优先使用显式指定项，否则在运行中的非系统发行版里选默认项或唯一实例。
-/// 始终沿用 `allow_boot = false`，绝不自动唤醒已停止的发行版。
+/// Select the smoke-test target distro: prefer an explicit argument, otherwise pick the default or
+/// sole running non-system distro. Always uses `allow_boot = false` and never auto-wakes stopped distros.
 #[cfg(any(windows, test))]
 pub fn select_smoke_distro<'a>(
     distros: &'a [DistroInfo],
@@ -222,20 +222,20 @@ pub fn select_smoke_distro<'a>(
         if name.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "发行版名不能为空",
+                "distro name cannot be empty",
             ));
         }
         authorize(distros, name, false).map_err(|e| {
             io::Error::new(
                 e.kind(),
-                format!("发行版 {name} 不可用于冒烟测试：{e}（需已安装且正在运行）"),
+                format!("distro {name} cannot be used for smoke test: {e} (must be installed and running)"),
             )
         })?;
         return Ok(distros
             .iter()
             .find(|d| d.name == name)
             .map(|d| d.name.as_str())
-            .expect("authorize 已确认发行版存在"));
+            .expect("authorize already verified the distro exists"));
     }
     let running: Vec<&DistroInfo> = distros
         .iter()
@@ -251,9 +251,9 @@ pub fn select_smoke_distro<'a>(
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
         format!(
-            "无法自动确定冒烟测试发行版（正在运行的非系统发行版：{}），请用 --smoke-test=<发行版名> 指定",
+            "cannot auto-select smoke-test distro (running non-system distros: {}); specify --smoke-test=<distro>",
             if names.is_empty() {
-                "无".into()
+                "none".into()
             } else {
                 names.join(", ")
             }
@@ -265,11 +265,11 @@ pub fn authorize(distros: &[DistroInfo], name: &str, allow_boot: bool) -> io::Re
     let distro = distros
         .iter()
         .find(|d| d.name == name)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "发行版未安装"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Distro is not installed"))?;
     if !allow_boot && !distro.running {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "发行版已停止，需要手动启动",
+            "Distro is stopped and must be started manually",
         ));
     }
     Ok(())
@@ -293,19 +293,19 @@ mod tests {
 
     #[test]
     fn dual_encoding_preserves_spaces() {
-        let list = "  Ubuntu  2 \r\n开发 环境\r\n\n";
+        let list = "  Ubuntu  2 \r\ndev \u{00E9}nv\r\n\n";
         for bom in ["", "\u{feff}"] {
             let text = format!("{bom}{list}");
             let wide: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
             for bytes in [text.as_bytes(), wide.as_slice()] {
                 assert_eq!(
                     running_names(bytes).unwrap(),
-                    HashSet::from(["Ubuntu  2".into(), "开发 环境".into()])
+                    HashSet::from(["Ubuntu  2".into(), "dev \u{00E9}nv".into()])
                 );
             }
         }
         assert!(running_names(&[255, 254, 0]).is_err());
-        let name = "开发环境".repeat(12);
+        let name = "\u{20AC}\u{2605}\u{2602}\u{2603}".repeat(12);
         let wide: Vec<_> = format!("{name}\r\n")
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
@@ -316,7 +316,7 @@ mod tests {
     #[tokio::test]
     async fn no_installation_skips_wsl_and_stopped_requires_consent() {
         assert!(
-            merge(vec![], async || panic!("未安装时不得执行 wsl.exe"))
+            merge(vec![], async || panic!("must not execute wsl.exe when no distros are installed"))
                 .await
                 .unwrap()
                 .is_empty()
@@ -336,36 +336,33 @@ mod tests {
     }
 
     #[test]
-    fn smoke_distro_selection_never_boots_and_handles_custom_names() {
+    fn smoke_distro_selection_never_boots_and_handles_non_ubuntu2_names() {
         let mut default_ubuntu = distro("Ubuntu-22.04");
         default_ubuntu.is_default = true;
         default_ubuntu.running = true;
         let mut other = distro("Debian");
         other.running = true;
-        let stopped = distro("Ubuntu-Stopped");
+        let stopped = distro("Ubuntu2");
         let mut docker = distro("docker-desktop");
         docker.running = true;
         docker.is_system_distro = true;
         docker.is_default = true;
 
-        // 默认自动选中正在运行的默认发行版。
+        // Without Ubuntu2, auto-select the running default distro.
         assert_eq!(
             select_smoke_distro(&[default_ubuntu.clone(), stopped.clone()], None).unwrap(),
             "Ubuntu-22.04"
         );
-        // 显式指定优先于默认发行版；未安装或已停止时明确报错而不唤醒。
+        // Explicit selection overrides default; error clearly without waking if missing or stopped.
         assert_eq!(
             select_smoke_distro(&[default_ubuntu.clone(), other.clone()], Some(" Debian "))
                 .unwrap(),
             "Debian"
         );
-        let err = select_smoke_distro(
-            &[default_ubuntu.clone(), stopped.clone()],
-            Some("Ubuntu-Stopped"),
-        )
-        .unwrap_err();
+        let err = select_smoke_distro(&[default_ubuntu.clone(), stopped.clone()], Some("Ubuntu2"))
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
-        assert!(err.to_string().contains("Ubuntu-Stopped"));
+        assert!(err.to_string().contains("Ubuntu2"));
         assert_eq!(
             select_smoke_distro(&[default_ubuntu.clone()], Some("Missing"))
                 .unwrap_err()
@@ -379,7 +376,7 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
 
-        // 运行中的系统发行版即使被设为默认，也会在自动选择时被忽略；仅在唯一普通运行实例时自动选择。
+        // Running system distros are ignored during auto-selection even if default; auto-select only when a single regular distro is running.
         other.is_default = false;
         let mut non_default_a = distro("Ubuntu-22.04");
         non_default_a.running = true;
@@ -399,7 +396,7 @@ mod tests {
             select_smoke_distro(&[stopped, docker], None)
                 .unwrap_err()
                 .to_string()
-                .contains("无")
+                .contains("none")
         );
     }
 
@@ -435,7 +432,7 @@ mod tests {
             vec!["--smoke-test=   "],
             vec!["--smoke-test", "   "],
             vec!["--smoke-test", "--smoke-test=Debian"],
-            vec!["--smoke-test=Ubuntu-22.04", "--smoke-test=Debian"],
+            vec!["--smoke-test=Ubuntu2", "--smoke-test=Debian"],
         ] {
             assert_eq!(
                 smoke_test_request(invalid).unwrap().unwrap_err().kind(),

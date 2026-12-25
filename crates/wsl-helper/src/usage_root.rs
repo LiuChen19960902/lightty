@@ -1,6 +1,6 @@
 use crate::usage_time::{
-    default_usage_dir, file_mtime_unix, home_dir_path, load_json, now_unix,
-    null_as_default, parse_rfc3339_unix, save_json_atomic,
+    default_usage_dir, file_mtime_unix, home_dir_path, load_json, now_unix, null_as_default,
+    parse_rfc3339_unix, save_json_atomic,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const MIN_CACHE_READ_FOR_SURVIVAL: i64 = 4096;
+const STORE_VERSION: i32 = 2;
 
-/// 保留各 agent 原生 token 口径；缓存可能是输入的子集，不能反推 TotalTokens。
+/// Preserves each agent's native token accounting; cached tokens may be a subset of input tokens, so TotalTokens cannot be back-computed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
@@ -59,6 +60,8 @@ pub struct Event {
     pub usage: Usage,
     #[serde(default, skip_serializing_if = "is_false")]
     pub compacted: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub skip_survival: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -136,8 +139,8 @@ pub struct HourUsage {
     pub usage: Usage,
 }
 
-/// 单个 Agent×Model 在 7 个空闲间隔档位中的同会话缓存保活采样。
-/// 区间：<1m, 1–3m, 3–5m, 5–10m, 10–30m, 30–60m, >1h。
+/// Same-session cache survival samples per Agent x Model across 7 idle-gap buckets:
+/// <1m, 1-3m, 3-5m, 5-10m, 10-30m, 30-60m, >1h.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SurvivalHour {
@@ -204,7 +207,7 @@ impl RootTokenConfig {
         let home = home_dir_path();
         let dir = default_usage_dir();
         Self {
-            store_path: dir.join("agent-tokens-store.json"),
+            store_path: dir.join("root-token-store.json"),
             sources: vec![
                 SourceConfig {
                     agent: "pi",
@@ -324,6 +327,12 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
             if row_type == "compaction" || row_type == "branch_summary" {
                 result.compacted = true;
             }
+            if row_type == "model_change" {
+                let changed_model = text(row.get("modelId"));
+                if !changed_model.is_empty() {
+                    result.next_model = changed_model.to_owned();
+                }
+            }
             if let Some(message) = object(row.get("message"))
                 && let Some(usage) = object(message.get("usage"))
                 && !usage.is_empty()
@@ -336,11 +345,20 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
                 if total == 0 {
                     total = input + output + cache_read + cache_write;
                 }
-                let model = text(message.get("model"));
-                let model = if model.is_empty() { "unknown" } else { model };
+                let raw_model = text(message.get("model"));
+                if !raw_model.is_empty() {
+                    result.next_model = raw_model.to_owned();
+                }
+                let model = if !raw_model.is_empty() {
+                    raw_model.to_owned()
+                } else if !result.next_model.is_empty() {
+                    result.next_model.clone()
+                } else {
+                    "unknown".to_owned()
+                };
                 event = Some(Event {
                     ts: unix_time(row.get("timestamp")),
-                    model: model.to_owned(),
+                    model,
                     usage: usage_of(
                         input,
                         cache_read,
@@ -350,6 +368,7 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
                         total,
                     ),
                     compacted: false,
+                    skip_survival: text(message.get("role")) == "toolResult",
                 });
                 let resp_id = text(message.get("responseId"));
                 result.dedup_key = if !resp_id.is_empty() {
@@ -369,8 +388,16 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
             {
                 result.compacted = true;
             }
-            if let Some(settings) = payload.and_then(|p| object(p.get("thread_settings"))) {
-                let model = text(settings.get("model"));
+            if let Some(p) = payload {
+                let direct_model = text(p.get("model"));
+                let settings_model = object(p.get("thread_settings"))
+                    .map(|s| text(s.get("model")))
+                    .unwrap_or("");
+                let model = if !direct_model.is_empty() {
+                    direct_model
+                } else {
+                    settings_model
+                };
                 if !model.is_empty() {
                     result.next_model = model.to_owned();
                 }
@@ -402,6 +429,7 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
                         total,
                     ),
                     compacted: false,
+                    skip_survival: false,
                 });
                 if let Some(total_usage) = object(info.get("total_token_usage"))
                     && !total_usage.is_empty()
@@ -424,7 +452,7 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
                 && let Some(usage) = object(message.get("usage"))
                 && !usage.is_empty()
             {
-                // Qoder 的 input_tokens 已包含 cache_read/cache_creation。
+                // Qoder's input_tokens already includes cache_read/cache_creation.
                 let input = number(usage.get("input_tokens"));
                 let output = number(usage.get("output_tokens"));
                 let model = text(message.get("model"));
@@ -441,6 +469,7 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
                         input + output,
                     ),
                     compacted: false,
+                    skip_survival: false,
                 });
                 let req_id = text(usage.get("request_id"));
                 result.dedup_key = if !req_id.is_empty() {
@@ -451,17 +480,27 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
             }
         }
         "agy" => {
+            let raw_model = text(row.get("model"));
+            if !raw_model.is_empty() {
+                result.next_model = raw_model.to_owned();
+            }
             if row.contains_key("input_tokens") {
                 let input = number(row.get("input_tokens"));
                 let cache_read = number(row.get("cache_read_tokens"));
                 let output = number(row.get("output_tokens"));
-                let model = text(row.get("model"));
-                let model = if model.is_empty() { "unknown" } else { model };
+                let model = if !raw_model.is_empty() {
+                    raw_model.to_owned()
+                } else if !result.next_model.is_empty() {
+                    result.next_model.clone()
+                } else {
+                    "unknown".to_owned()
+                };
                 event = Some(Event {
                     ts: unix_time(row.get("created_at")),
-                    model: model.to_owned(),
+                    model,
                     usage: usage_of(input, cache_read, 0, output, 0, input + cache_read + output),
                     compacted: false,
+                    skip_survival: false,
                 });
                 result.dedup_key = number(row.get("step_index")).to_string();
             }
@@ -471,7 +510,7 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
             if row_type == "context.apply_compaction" {
                 result.compacted = true;
             }
-            // 只取 usage.record，step.end 中的 usage 是同一次调用的重复副本。
+            // Only read usage.record; usage inside step.end duplicates the same turn.
             if row_type == "usage.record"
                 && let Some(usage) = object(row.get("usage"))
                 && !usage.is_empty()
@@ -500,6 +539,7 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
                         input + cache_read + cache_write + output,
                     ),
                     compacted: false,
+                    skip_survival: false,
                 });
             }
         }
@@ -588,7 +628,7 @@ fn scan_file(source: &SourceConfig, path: &Path, archive: &mut FileArchive) -> R
 
     let mut changed = false;
     if archive.cursor.size > 0 && (size < archive.cursor.offset || size < archive.cursor.size) {
-        // 同一路径被截断或重建时丢弃旧贡献，避免重复计数。
+        // Discard prior contributions if the same path was truncated or recreated to prevent double counting.
         archive.events.clear();
         archive.seen.clear();
         archive.cursor = FileCursor::default();
@@ -632,7 +672,7 @@ fn scan_file(source: &SourceConfig, path: &Path, archive: &mut FileArchive) -> R
             && !last_line_id.is_empty()
             && parsed.parent_id != last_line_id
         {
-            // Pi /tree 分支跳转导致父子链断裂，视为上下文切换/回退，不计入冷却失效。
+            // Pi /tree branch jump breaks the parent chain; treat as context switch/rewind rather than cooldown expiry.
             pending_compact = true;
         }
         if !parsed.line_id.is_empty() {
@@ -671,25 +711,33 @@ fn scan_file(source: &SourceConfig, path: &Path, archive: &mut FileArchive) -> R
     Ok(changed)
 }
 
-fn load_store(cfg: &RootTokenConfig) -> Store {
+fn load_store(cfg: &RootTokenConfig) -> (Store, bool) {
     match load_json::<Store>(&cfg.store_path) {
-        Some(mut store) => {
-            store.version = 1;
-            store
-        }
-        None => Store {
-            version: 1,
-            updated_at_unix: 0,
-            files: HashMap::new(),
-        },
+        Some(store) if store.version == STORE_VERSION => (store, false),
+        Some(_) => (
+            Store {
+                version: STORE_VERSION,
+                updated_at_unix: 0,
+                files: HashMap::new(),
+            },
+            true,
+        ),
+        None => (
+            Store {
+                version: STORE_VERSION,
+                updated_at_unix: 0,
+                files: HashMap::new(),
+            },
+            false,
+        ),
     }
 }
 
 pub fn collect(cfg: &RootTokenConfig) -> Result<Snapshot, String> {
     let started = Instant::now();
-    let mut store = load_store(cfg);
+    let (mut store, from_legacy) = load_store(cfg);
     let mut warnings = Vec::new();
-    let mut changed = !cfg.store_path.exists();
+    let mut changed = from_legacy || !cfg.store_path.exists();
 
     for source in &cfg.sources {
         let mut paths = Vec::new();
@@ -782,7 +830,7 @@ fn record_session_survival(
     }
     let mut prev: Option<&Event> = None;
     for ev in raw_events {
-        if ev.usage.total_tokens <= 0 {
+        if ev.skip_survival || ev.usage.total_tokens <= 0 {
             continue;
         }
         let curr_prompt = prompt_input_tokens(agent, ev.usage);
@@ -836,7 +884,8 @@ fn record_session_survival(
 pub fn build_snapshot(store: &Store) -> Snapshot {
     let mut snapshot = Snapshot {
         generated_at_unix: now_unix(),
-        data_source_info: "Local agent JSONL only · strictly read-only · no network".into(),
+        data_source_info: "Local AI agent JSONL only · isolated from behavior audit · no network"
+            .into(),
         ..Snapshot::default()
     };
 
@@ -1108,7 +1157,7 @@ mod tests {
         assert_eq!(snap.timeline.len(), 1);
         assert_eq!(snap.timeline[0].ts, 1_785_212_700 - (1_785_212_700 % 3600));
 
-        let loaded = load_store(&cfg);
+        let (loaded, _) = load_store(&cfg);
         let archived = loaded.files.get(&path.to_string_lossy().into_owned()).unwrap();
         assert_eq!(archived.events.len(), 1);
         assert!(archived.events[0].compacted);
@@ -1149,60 +1198,70 @@ mod tests {
                         model: "m-a".into(),
                         usage: usage_of(1000, 20000, 0, 100, 0, 21100),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1015,
                         model: "m-a".into(),
                         usage: usage_of(500, 21000, 0, 100, 0, 21600),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1018,
                         model: "m-a".into(),
                         usage: Usage::default(),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1030,
                         model: "m-b".into(),
                         usage: usage_of(22000, 0, 0, 100, 0, 22100),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1045,
                         model: "m-b".into(),
                         usage: usage_of(600, 22000, 0, 100, 0, 22700),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1085,
                         model: "m-b".into(),
                         usage: usage_of(12000, 0, 0, 100, 0, 12100),
                         compacted: true,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1100,
                         model: "m-b".into(),
                         usage: usage_of(500, 12000, 0, 100, 0, 12600),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1520,
                         model: "m-b".into(),
                         usage: usage_of(13000, 0, 0, 100, 0, 13100),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1535,
                         model: "m-b".into(),
                         usage: usage_of(400, 13000, 0, 100, 0, 13500),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 1560,
                         model: "m-b".into(),
                         usage: usage_of(9000, 4000, 0, 100, 0, 13100),
                         compacted: false,
+                        ..Event::default()
                     },
                 ],
                 ..FileArchive::default()
@@ -1219,24 +1278,28 @@ mod tests {
                         model: "gpt-5".into(),
                         usage: usage_of(50000, 45000, 0, 100, 0, 50100),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 2004,
                         model: "gpt-5".into(),
                         usage: usage_of(50000, 45000, 0, 100, 0, 50100),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 2005,
                         model: "gpt-5".into(),
                         usage: usage_of(0, 0, 0, 50, 0, 50),
                         compacted: false,
+                        ..Event::default()
                     },
                     Event {
                         ts: 2050,
                         model: "gpt-5".into(),
                         usage: usage_of(15000, 0, 0, 100, 0, 15100),
                         compacted: false,
+                        ..Event::default()
                     },
                 ],
                 ..FileArchive::default()
@@ -1319,5 +1382,222 @@ mod tests {
         assert_eq!(pi_snap.survival[0].hits[0], 1);
         assert_eq!(pi_snap.survival[0].comp_misses, 1);
         assert_eq!(pi_snap.survival[0].misses[0], 0);
+    }
+
+    #[test]
+    fn codex_turn_context_model_persists_across_incremental_appends() {
+        let root = tempdir().unwrap();
+        let store_dir = tempdir().unwrap();
+        let rollout = root.path().join("rollout-2026-06-01.jsonl");
+        let cfg = RootTokenConfig {
+            store_path: store_dir.path().join("store.json"),
+            sources: vec![SourceConfig {
+                agent: "codex",
+                root: root.path().to_path_buf(),
+                accept: AcceptRule::SuffixJsonl,
+            }],
+        };
+
+        // Realistic Codex rollout shape: early unattributed event -> turn_context with payload.model -> token_count
+        let initial = concat!(
+            r#"{"timestamp":"2026-06-01T15:30:36Z","ordinal":1,"type":"session_meta","payload":{"session_id":"s-1","model_provider":"openai"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-06-01T15:30:37Z","ordinal":2,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110},"total_token_usage":{"input_tokens":100,"cached_input_tokens":0,"output_tokens":10,"total_tokens":110}}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-06-01T15:30:40Z","ordinal":3,"type":"turn_context","payload":{"turn_id":"t-1","cwd":"/workspace","model":"gpt-5.4"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-06-01T15:30:45Z","ordinal":4,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":8000,"cached_input_tokens":6000,"output_tokens":200,"total_tokens":8200},"total_token_usage":{"input_tokens":8100,"cached_input_tokens":6000,"output_tokens":210,"total_tokens":8310}}}}"#,
+            "\n"
+        );
+        fs::write(&rollout, initial).unwrap();
+        let first = collect(&cfg).unwrap();
+        let codex = first.agents.iter().find(|a| a.agent == "codex").unwrap();
+        let by_model: HashMap<&str, &ModelUsage> =
+            codex.models.iter().map(|m| (m.model.as_str(), m)).collect();
+        assert_eq!(by_model.get("unknown").map(|m| m.calls), Some(1));
+        assert_eq!(by_model.get("gpt-5.4").map(|m| m.calls), Some(1));
+        assert_eq!(
+            by_model.get("gpt-5.4").map(|m| m.usage.total_tokens),
+            Some(8200)
+        );
+
+        // Incremental append without repeating turn_context must keep "gpt-5.4" from saved cursor
+        let appended = r#"{"timestamp":"2026-06-01T15:31:10Z","ordinal":5,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":9000,"cached_input_tokens":7500,"output_tokens":150,"total_tokens":9150},"total_token_usage":{"input_tokens":17100,"cached_input_tokens":13500,"output_tokens":360,"total_tokens":17460}}}}"#;
+        let mut f = OpenOptions::new().append(true).open(&rollout).unwrap();
+        writeln!(f, "{appended}").unwrap();
+        drop(f);
+
+        let second = collect(&cfg).unwrap();
+        let codex2 = second.agents.iter().find(|a| a.agent == "codex").unwrap();
+        let by_model2: HashMap<&str, &ModelUsage> =
+            codex2.models.iter().map(|m| (m.model.as_str(), m)).collect();
+        assert_eq!(by_model2.get("gpt-5.4").map(|m| m.calls), Some(2));
+        assert_eq!(
+            by_model2.get("gpt-5.4").map(|m| m.usage.total_tokens),
+            Some(17350)
+        );
+        assert!(second.survival.iter().any(|s| s.agent == "codex" && s.model == "gpt-5.4" && s.hits[0] == 1));
+    }
+
+    #[test]
+    fn agy_checkpoints_and_pi_tool_results_inherit_session_model_without_false_survival_misses() {
+        let root_agy = tempdir().unwrap();
+        let root_pi = tempdir().unwrap();
+        let store_dir = tempdir().unwrap();
+
+        // 1. Modern agy transcript: PLANNER_RESPONSE followed by model-less CHECKPOINT
+        let agy_modern = root_agy
+            .path()
+            .join("conv-modern/.system_generated/logs/transcript_full.jsonl");
+        fs::create_dir_all(agy_modern.parent().unwrap()).unwrap();
+        fs::write(
+            &agy_modern,
+            concat!(
+                r#"{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-25T01:00:00Z","model":"gemini-4-neon-xhigh","input_tokens":2000,"cache_read_tokens":10000,"output_tokens":300}"#,
+                "\n",
+                r#"{"step_index":2,"type":"CHECKPOINT","created_at":"2026-12-25T01:00:20Z","input_tokens":1500,"cache_read_tokens":11000,"output_tokens":200}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        // 2. Legacy agy transcript with zero model fields anywhere stays "unknown" for token totals
+        let agy_legacy = root_agy
+            .path()
+            .join("conv-legacy/.system_generated/logs/transcript_full.jsonl");
+        fs::create_dir_all(agy_legacy.parent().unwrap()).unwrap();
+        fs::write(
+            &agy_legacy,
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-10-09T03:00:37Z\",\"input_tokens\":1000,\"cache_read_tokens\":0,\"output_tokens\":100}\n",
+        )
+        .unwrap();
+
+        // 3. Pi session: model_change -> assistant (cacheRead 20000) -> subagent toolResult (no model, cacheRead 0) -> assistant (cacheRead 21000)
+        let pi_file = root_pi.path().join("session.jsonl");
+        fs::write(
+            &pi_file,
+            concat!(
+                r#"{"type":"model_change","id":"mc-1","timestamp":"2026-10-22T01:48:06Z","provider":"deepseek","modelId":"deepseek-flash"}"#,
+                "\n",
+                r#"{"type":"message","id":"m-1","parentId":"mc-1","timestamp":"2026-10-22T01:48:10Z","message":{"role":"assistant","model":"deepseek-flash","responseId":"r-1","usage":{"input":1000,"cacheRead":20000,"output":100,"totalTokens":21100}}}"#,
+                "\n",
+                r#"{"type":"message","id":"m-2","parentId":"m-1","timestamp":"2026-10-22T01:48:25Z","message":{"role":"toolResult","toolName":"get_subagent_result","usage":{"input":50000,"cacheRead":0,"output":2000,"totalTokens":52000}}}"#,
+                "\n",
+                r#"{"type":"message","id":"m-3","parentId":"m-2","timestamp":"2026-10-22T01:48:40Z","message":{"role":"assistant","model":"deepseek-flash","responseId":"r-3","usage":{"input":1200,"cacheRead":21000,"output":120,"totalTokens":22320}}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let snap = collect(&RootTokenConfig {
+            store_path: store_dir.path().join("store.json"),
+            sources: vec![
+                SourceConfig {
+                    agent: "agy",
+                    root: root_agy.path().to_path_buf(),
+                    accept: AcceptRule::AgyTranscript,
+                },
+                SourceConfig {
+                    agent: "pi",
+                    root: root_pi.path().to_path_buf(),
+                    accept: AcceptRule::SuffixJsonl,
+                },
+            ],
+        })
+        .unwrap();
+
+        let agy = snap.agents.iter().find(|a| a.agent == "agy").unwrap();
+        let agy_models: HashMap<&str, &ModelUsage> =
+            agy.models.iter().map(|m| (m.model.as_str(), m)).collect();
+        assert_eq!(agy_models.get("gemini-4-neon-xhigh").map(|m| m.calls), Some(2));
+        assert_eq!(
+            agy_models
+                .get("gemini-4-neon-xhigh")
+                .map(|m| m.usage.total_tokens),
+            Some(25000)
+        );
+        assert_eq!(agy_models.get("unknown").map(|m| m.calls), Some(1));
+
+        let pi = snap.agents.iter().find(|a| a.agent == "pi").unwrap();
+        assert_eq!(pi.models.len(), 1);
+        assert_eq!(pi.models[0].model, "deepseek-flash");
+        assert_eq!(pi.models[0].calls, 3);
+        assert_eq!(pi.models[0].usage.total_tokens, 95420);
+
+        let pi_surv = snap
+            .survival
+            .iter()
+            .find(|s| s.agent == "pi" && s.model == "deepseek-flash")
+            .unwrap();
+        assert_eq!(pi_surv.hits[0], 1);
+        assert_eq!(pi_surv.misses[0], 0);
+    }
+
+    #[test]
+    fn outdated_v1_store_invalidates_stale_cursors_and_rescans_real_models() {
+        let root = tempdir().unwrap();
+        let store_dir = tempdir().unwrap();
+        let rollout = root.path().join("rollout.jsonl");
+        let content = concat!(
+            r#"{"timestamp":"2026-06-01T15:30:40Z","type":"turn_context","payload":{"model":"gpt-5.4"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-06-01T15:30:45Z","type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":4000,"cached_input_tokens":3000,"output_tokens":100,"total_tokens":4100}}}}"#,
+            "\n"
+        );
+        fs::write(&rollout, content).unwrap();
+        let len = content.len() as i64;
+        let key = rollout.to_string_lossy().into_owned();
+        let store_path = store_dir.path().join("root-token-store.json");
+
+        // Pre-seed a v1 store whose cursor already reached EOF with a stale "unknown" event
+        let stale_v1 = serde_json::json!({
+            "version": 1,
+            "updatedAtUnix": 1766000000,
+            "files": {
+                (key): {
+                    "agent": "codex",
+                    "session": "rollout",
+                    "cursor": { "size": len, "modTimeUnix": 1766000000, "offset": len },
+                    "events": [{
+                        "ts": 1748791845,
+                        "model": "unknown",
+                        "usage": {
+                            "inputTokens": 4000,
+                            "cacheReadTokens": 3000,
+                            "cacheWriteTokens": 0,
+                            "outputTokens": 100,
+                            "thinkingTokens": 0,
+                            "totalTokens": 4100
+                        }
+                    }]
+                }
+            }
+        });
+        fs::write(&store_path, serde_json::to_vec(&stale_v1).unwrap()).unwrap();
+
+        let cfg = RootTokenConfig {
+            store_path: store_path.clone(),
+            sources: vec![SourceConfig {
+                agent: "codex",
+                root: root.path().to_path_buf(),
+                accept: AcceptRule::SuffixJsonl,
+            }],
+        };
+
+        let upgraded = collect(&cfg).unwrap();
+        let codex = upgraded.agents.iter().find(|a| a.agent == "codex").unwrap();
+        assert_eq!(codex.models.len(), 1);
+        assert_eq!(codex.models[0].model, "gpt-5.4");
+        assert_eq!(codex.models[0].calls, 1);
+        assert_eq!(codex.models[0].usage.total_tokens, 4100);
+
+        let persisted: Value =
+            serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+        assert_eq!(persisted.get("version").and_then(Value::as_i64), Some(2));
+
+        // Second run must be idempotent without double-counting
+        let second = collect(&cfg).unwrap();
+        assert_eq!(second.total_calls, 1);
+        assert_eq!(second.totals.total_tokens, 4100);
     }
 }

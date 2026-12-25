@@ -1,6 +1,6 @@
 mod commands {
     include!("commands.rs");
-    // 自检复用私有会话切换和预览服务，不向前端暴露测试命令。
+    // Smoke test reuses private session switching and preview server without exposing test commands to the frontend.
     #[cfg(windows)]
     pub(super) mod smoke_test {
         include!("smoke_test.rs");
@@ -48,10 +48,11 @@ pub fn run() {
             commands::write_clipboard_text,
             commands::paste_terminal_clipboard,
             commands::prepare_terminal_drop,
-            commands::notify_terminal
+            commands::notify_terminal,
+            commands::run_canvas_node
         ])
         .build(tauri::generate_context!())
-        .expect("无法启动 Lightty")
+        .expect("failed to launch Lightty")
         .run(|app, event| {
             if let RunEvent::Exit = event {
                 block_on(app.state::<Backend>().shutdown());
@@ -96,6 +97,7 @@ fn only_main_app_has_gateway_access() {
         "paste_terminal_clipboard",
         "prepare_terminal_drop",
         "notify_terminal",
+        "run_canvas_node",
         "plugin:event|listen",
         "plugin:event|unlisten",
     ] {

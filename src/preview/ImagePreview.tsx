@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Maximize, Minus, Plus } from "lucide-react";
 import { sizeLabel } from "../state/workspaceStore";
+import { msg, type Lang } from "../i18n.ts";
 
 export interface ImageProps {
   src: string;
   size: number;
   name: string;
+  lang?: Lang;
 }
-export function ImagePreview({ src, size, name, svg = false }: ImageProps & { svg?: boolean }) {
+export function ImagePreview({ src, size, name, lang = "en", svg = false }: ImageProps & { svg?: boolean }) {
+  const t = msg(lang);
   const viewport = useRef<HTMLDivElement>(null);
   const [pixels, setPixels] = useState<{ width: number; height: number }>();
   const [scale, setScale] = useState<number>();
@@ -37,28 +40,28 @@ export function ImagePreview({ src, size, name, svg = false }: ImageProps & { sv
           {sizeLabel(size)}
         </small>
         {svg && (
-          <select aria-label="预览背景" value={background} onChange={(e) => setBackground(e.target.value)}>
-            <option value="checker">透明棋盘格</option>
-            <option value="white">纯白</option>
-            <option value="gray">深灰</option>
+          <select aria-label={t.previewBackground} value={background} onChange={(e) => setBackground(e.target.value)}>
+            <option value="checker">{t.bgCheckerboard}</option>
+            <option value="white">{t.bgWhite}</option>
+            <option value="gray">{t.bgDarkGray}</option>
           </select>
         )}
-        <button title="缩小" onClick={() => zoom(1 / 1.2)}>
+        <button title={t.zoomOut} onClick={() => zoom(1 / 1.2)}>
           <Minus />
         </button>
-        <small>{scale ? Math.round(scale * 100) + "%" : "适应"}</small>
-        <button title="放大" onClick={() => zoom(1.2)}>
+        <small>{scale ? Math.round(scale * 100) + "%" : t.zoomFit}</small>
+        <button title={t.zoomIn} onClick={() => zoom(1.2)}>
           <Plus />
         </button>
-        <button title="原始尺寸" onClick={() => setScale(1)}>
+        <button title={t.actualSize} onClick={() => setScale(1)}>
           1:1
         </button>
-        <button title="适应窗口" onClick={() => setScale(undefined)}>
+        <button title={t.fitToWindow} onClick={() => setScale(undefined)}>
           <Maximize />
         </button>
       </div>
       <div ref={viewport} className={"canvas " + background}>
-        {failed && <p>无法加载图像，请检查文件和预览目录。</p>}
+        {failed && <p>{t.failedLoadImage}</p>}
         <img
           ref={image}
           src={src}

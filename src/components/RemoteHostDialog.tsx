@@ -12,6 +12,7 @@ export function RemoteHostDialog({ store }: { store: WorkspaceStore }) {
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState("");
+  const { t } = store;
   useLayoutEffect(() => {
     dialog.current!.showModal();
     store
@@ -24,7 +25,7 @@ export function RemoteHostDialog({ store }: { store: WorkspaceStore }) {
       .catch(() => {
         setMosh(false);
         setTransport("ssh");
-        setError("无法读取 SSH 配置，请手动输入主机。");
+        setError(store.t.failedReadSshConfig);
       });
   }, [store]);
   function cancel() {
@@ -34,8 +35,8 @@ export function RemoteHostDialog({ store }: { store: WorkspaceStore }) {
   return (
     <dialog ref={dialog} className="remote-dialog" aria-labelledby="remote-title" onCancel={cancel}>
       <header>
-        <strong id="remote-title">连接 SSH / Mosh 主机</strong>
-        <button aria-label="关闭对话框" onClick={cancel}>
+        <strong id="remote-title">{t.connectSshMoshHost}</strong>
+        <button aria-label={t.closeDialog} onClick={cancel}>
           <X />
         </button>
       </header>
@@ -51,7 +52,7 @@ export function RemoteHostDialog({ store }: { store: WorkspaceStore }) {
       >
         <div className="remote-source">
           <span>{store.ready!.distro} · ~/.ssh/config</span>
-          <span>{mosh === undefined ? "正在读取…" : hosts.length + " 台主机"}</span>
+          <span>{mosh === undefined ? t.loading : t.hostCount(hosts.length)}</span>
         </div>
         {!!hosts.length && (
           <div className="remote-hosts">
@@ -74,18 +75,18 @@ export function RemoteHostDialog({ store }: { store: WorkspaceStore }) {
           </div>
         )}
         <label>
-          SSH 主机
+          {t.sshHost}
           <input
             autoFocus
             value={host}
             onChange={(e) => setHost(e.target.value)}
             spellCheck={false}
-            placeholder="别名或 user@host"
+            placeholder={t.sshHostPlaceholder}
             required
           />
         </label>
-        <div className="remote-protocol" role="group" aria-label="终端协议">
-          <span>终端协议</span>
+        <div className="remote-protocol" role="group" aria-label={t.terminalProtocol}>
+          <span>{t.protocol}</span>
           <button
             type="button"
             disabled={mosh === false}
@@ -97,32 +98,32 @@ export function RemoteHostDialog({ store }: { store: WorkspaceStore }) {
           <button type="button" aria-pressed={transport === "ssh"} onClick={() => setTransport("ssh")}>
             SSH
           </button>
-          {mosh === false && <small>未检测到 Mosh</small>}
+          {mosh === false && <small>{t.moshNotFound}</small>}
         </div>
         <label>
-          远端目录
+          {t.remoteDirectory}
           <input
             value={path}
             onChange={(e) => setPath(e.target.value)}
             spellCheck={false}
-            placeholder="留空则使用远端 $HOME"
+            placeholder={t.remoteDirectoryPlaceholder}
           />
         </label>
         <label>
-          项目名称
+          {t.projectName}
           <input
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder={host.trim() || "默认使用主机名"}
+            placeholder={host.trim() || t.remoteNamePlaceholder}
           />
         </label>
         {error && <div role="alert">{error}</div>}
         <footer>
           <button type="button" onClick={cancel}>
-            取消
+            {t.cancel}
           </button>
           <button className="primary" disabled={!host.trim() || mosh === undefined}>
-            连接主机
+            {t.connect}
           </button>
         </footer>
       </form>

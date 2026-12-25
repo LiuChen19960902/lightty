@@ -1,5 +1,6 @@
 import { Text } from "@codemirror/state";
 import { invoke } from "@tauri-apps/api/core";
+import { loadLang, msg, type Lang } from "../i18n.ts";
 import type {
   DirCacheEntry,
   DirEntryItem,
@@ -44,10 +45,11 @@ export function paneWidths(width: number, sidebar: number | null, inspector: num
   return { tree, dock };
 }
 
-export function absolutePath(path: string) {
-  if (!path.startsWith("/") || path.includes("\0")) throw new Error("请输入 Linux 绝对路径");
+export function absolutePath(path: string, lang: Lang = "en") {
+  const m = msg(lang);
+  if (!path.startsWith("/") || path.includes("\0")) throw new Error(m.errLinuxAbsPath);
   if (path.split("/").some((part) => part === "." || part === ".."))
-    throw new Error("请使用完整路径，不含 . 或 ..");
+    throw new Error(m.errNoDotSegments);
   return path.replace(/\/+/g, "/").replace(/\/$/, "") || "/";
 }
 
@@ -62,14 +64,15 @@ export function oscDirectory(value: string) {
 
 const LOCAL_SERVICE_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
-export function normalizeLocalServiceUrl(raw: string): string {
+export function normalizeLocalServiceUrl(raw: string, lang: Lang = "en"): string {
+  const m = msg(lang);
   const input = raw.trim();
-  if (!input) throw new Error("请输入本地端口号或地址，例如 5173 或 http://localhost:3000");
+  if (!input) throw new Error(m.errEmptyServiceUrl);
   let candidate = input;
   const portMatch = /^:?(\d{1,5})([/?#].*)?$/.exec(input);
   if (portMatch) {
     const port = Number(portMatch[1]);
-    if (port < 1 || port > 65535) throw new Error("端口号必须在 1 到 65535 之间");
+    if (port < 1 || port > 65535) throw new Error(m.errPortRange);
     candidate = `http://127.0.0.1:${port}${portMatch[2] ?? "/"}`;
   } else if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(input)) {
     candidate = "http://" + input;
@@ -78,16 +81,16 @@ export function normalizeLocalServiceUrl(raw: string): string {
   try {
     url = new URL(candidate);
   } catch {
-    throw new Error("请输入有效的本地服务地址，例如 5173 或 http://localhost:3000");
+    throw new Error(m.errInvalidServiceUrl);
   }
   if (!["http:", "https:"].includes(url.protocol)) {
-    throw new Error("仅支持 HTTP 或 HTTPS 本地服务地址");
+    throw new Error(m.errHttpOnlyService);
   }
   if (url.username || url.password) {
-    throw new Error("本地服务地址不支持嵌入用户名或密码");
+    throw new Error(m.errNoServiceAuth);
   }
   if (!LOCAL_SERVICE_HOSTS.has(url.hostname.toLowerCase())) {
-    throw new Error("当前仅支持预览本机服务（localhost、127.0.0.1 或 [::1]）");
+    throw new Error(m.errLocalhostOnly);
   }
   return url.href;
 }
@@ -102,8 +105,8 @@ export function isLocalServiceUrl(raw: string): boolean {
   }
 }
 
-export function servicePreviewLabel(url: string): string {
-  if (!url) return "服务预览";
+export function servicePreviewLabel(url: string, lang: Lang = "en"): string {
+  if (!url) return msg(lang).servicePreview;
   try {
     const parsed = new URL(url);
     return parsed.host + (parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "");
@@ -112,10 +115,10 @@ export function servicePreviewLabel(url: string): string {
   }
 }
 
-export function sshTarget(input: string) {
+export function sshTarget(input: string, lang: Lang = "en") {
   const host = input.trim();
   if (host.length > 128 || !/^[A-Za-z0-9._][A-Za-z0-9._-]*(?:@[A-Za-z0-9._][A-Za-z0-9._-]*)?$/.test(host))
-    throw new Error("请输入有效的 SSH 别名或 user@host（最多 128 个 ASCII 字符）");
+    throw new Error(msg(lang).errInvalidSshTarget);
   return host;
 }
 
@@ -171,12 +174,18 @@ export function startupDistro(distros: Distro[], last: string | null) {
   return running.find((d) => d.name === last) ?? running.find((d) => d.is_default) ?? running[0];
 }
 
-export function projectTree(root: string, cache: Map<string, DirCacheEntry>, expanded: Set<string>) {
+export function projectTree(
+  root: string,
+  cache: Map<string, DirCacheEntry>,
+  expanded: Set<string>,
+  lang: Lang = "en",
+) {
+  const m = msg(lang);
   const rows: VisibleTreeRow[] = [];
   function add(path: string, depth: number) {
     const dir = cache.get(path);
     if (dir?.status === "error" || !dir?.entries.length) {
-      rows.push({ depth, path, message: dir?.error ?? (dir?.status === "loaded" ? "空目录" : "正在读取…") });
+      rows.push({ depth, path, message: dir?.error ?? (dir?.status === "loaded" ? m.emptyFolder : m.loading) });
       return;
     }
     for (const entry of dir.entries) {
@@ -192,13 +201,10 @@ export function watchDirs(root: string, expanded: Set<string>, paths: string[], 
   return [...new Set([root, ...paths.map(parent), ...expanded, ...background.map(parent)])].slice(0, 256);
 }
 
-function closingImpact(spaces: ProjectSpace[]) {
+function closingImpact(spaces: ProjectSpace[], lang: Lang = "en") {
   const dirty = spaces.flatMap((s) => s.tabs).filter((t) => t.isDirty).length;
   const live = spaces.flatMap((s) => s.terminals).filter((t) => t.state.kind !== "exited").length;
-  return (
-    (live ? "将结束 " + live + " 个终端会话。" : "") +
-    (dirty ? "将丢弃 " + dirty + " 个文件的未保存修改。" : "")
-  );
+  return msg(lang).closingImpact(live, dirty);
 }
 
 export function previewKind(path: string): PreviewKind | undefined {
@@ -221,21 +227,22 @@ export function imageURL(src: string, sessionURL: string) {
   }
 }
 
-const failureLabels = {
-  not_found: "路径不存在",
-  permission_denied: "没有权限",
-  already_exists: "路径已存在",
-};
 class RequestFailure extends Error {
   kind: HelperFailure["kind"];
-  constructor(e: HelperFailure) {
+  constructor(e: HelperFailure, lang: Lang = "en") {
+    const m = msg(lang);
+    const failureLabels = {
+      not_found: m.failureNotFound,
+      permission_denied: m.failurePermissionDenied,
+      already_exists: m.failureAlreadyExists,
+    };
     super(
       e.kind === "io"
         ? e.message
         : e.kind === "preview_access_forbidden"
           ? e.reason
           : e.kind === "write_conflict"
-            ? "文件在磁盘上已变化"
+            ? m.failureWriteConflict
             : failureLabels[e.kind] + " · " + e.path,
     );
     this.kind = e.kind;
@@ -249,7 +256,7 @@ function documentData(data: TextLoad) {
   const { content, preview_content, ...meta }: TextLoad & { content?: string; preview_content?: string } =
     data;
   const ending = meta.status === "utf8" ? meta.line_ending : "lf";
-  // 混合行尾保留每行的 CR，由助手按原样写回。
+  // Preserve per-line CRs for mixed line endings so the helper writes them back verbatim.
   const text = Text.of((content ?? preview_content ?? "").split(ending === "mixed" ? /\n/ : /\r?\n/));
   return { text, saved: text, meta, ending, isDirty: false, hasDiskConflict: false };
 }
@@ -322,6 +329,29 @@ export class WorkspaceStore {
     return !this.space.remote || this.connection?.kind === "online";
   }
   dark = localStorage.getItem("theme") === "dark";
+  lang: Lang = loadLang();
+  get t() {
+    return msg(this.lang);
+  }
+  setLang(lang: Lang) {
+    if (this.lang === lang) return;
+    this.lang = lang;
+    try {
+      localStorage.setItem("lang", lang);
+    } catch {
+      // Ignore restricted storage environments.
+    }
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    }
+    for (const s of this.spaces) {
+      s.rows = projectTree(s.rootPath, s.cache, s.expandedDirs, this.lang);
+    }
+    this.changed();
+  }
+  toggleLang() {
+    this.setLang(this.lang === "zh" ? "en" : "zh");
+  }
   terminalFontSize = loadTerminalFontSize();
   recentServiceUrls = loadRecentServiceUrls();
   stars: string[] = [];
@@ -344,7 +374,7 @@ export class WorkspaceStore {
   get space() {
     return this.ready!.space;
   }
-  // 单个 EditorView 按全局唯一的标签 ID 保存历史，后台项目也参与缓存回收判断。
+  // A single EditorView tracks history by globally unique tab ID; background projects also count toward cache retention.
   get tabs() {
     return this.spaces.flatMap((s) => s.tabs);
   }
@@ -381,7 +411,7 @@ export class WorkspaceStore {
       localStorage.setItem("usageTz", this.usageTz);
       localStorage.setItem("usageAltTz", this.usageAltTz);
     } catch {
-      // 忽略存储受限场景。
+      // Ignore restricted storage environments.
     }
   }
   closeUsageDashboard() {
@@ -428,6 +458,7 @@ export class WorkspaceStore {
       const params = new URLSearchParams({
         tz: this.usageTz,
         altTz: this.usageAltTz,
+        lang: this.lang,
       });
       const url = `${created.url}?${params.toString()}`;
       this.usageSession = { token: created.token, url, distro: ready.distro };
@@ -449,7 +480,7 @@ export class WorkspaceStore {
     try {
       localStorage.setItem("terminalFontSize", String(next));
     } catch {
-      // 忽略存储受限场景。
+      // Ignore restricted storage environments.
     }
     this.changed();
   }
@@ -459,7 +490,7 @@ export class WorkspaceStore {
     try {
       localStorage.setItem("terminalFontSize", String(TERMINAL_FONT_DEFAULT));
     } catch {
-      // 忽略存储受限场景。
+      // Ignore restricted storage environments.
     }
     this.changed();
   }
@@ -551,7 +582,7 @@ export class WorkspaceStore {
       title: "",
       state: { kind: "starting" },
     };
-    // 每个项目空间固定单终端，避免出现无标签栏可达的后台隐藏 PTY。
+    // Each project space holds a single terminal so hidden unreachable PTYs never accumulate.
     this.space.terminals = [tab];
     this.activateTerminal(tab);
   }
@@ -607,17 +638,17 @@ export class WorkspaceStore {
     target = this.space.target,
   ): Promise<Operations[K][1]> {
     const session = this.ready;
-    if (!session) throw new DOMException("未连接", "AbortError");
+    if (!session) throw new DOMException("Not connected", "AbortError");
     const remote = this.remotes.get(target);
     if (target !== session.distro && remote?.kind !== "online")
-      throw new Error("远程目录未连接，请在项目树中重连");
+      throw new Error(this.t.errRemoteNotConnected);
     const response = await invoke<Operations[K][1] | HelperFailure>("helper_request", {
       distro: target,
       request: { op, ...args },
     });
     if (session !== this.ready || remote !== this.remotes.get(target))
-      throw new DOMException("会话已切换", "AbortError");
-    if (response.result === "error") throw new RequestFailure(response);
+      throw new DOMException("Session switched", "AbortError");
+    if (response.result === "error") throw new RequestFailure(response, this.lang);
     return response;
   }
 
@@ -639,14 +670,14 @@ export class WorkspaceStore {
 
   async connect(d: Distro, boot: boolean) {
     if (this.session.kind === "Connecting" || this.tabs.some((t) => t.saving)) return;
-    const impact = closingImpact(this.spaces);
+    const impact = closingImpact(this.spaces, this.lang);
     if (
       this.ready &&
       (boot || impact) &&
       !(await this.ask({
-        title: (boot ? "启动并连接 " : "切换到 ") + d.name + "？",
-        detail: (boot ? "这会启动当前已停止的 WSL 发行版。" : "") + impact,
-        action: boot ? "启动并连接" : "切换发行版",
+        title: this.t.askSwitchDistroTitle(boot, d.name),
+        detail: (boot ? this.t.askBootDetailPrefix : "") + impact,
+        action: boot ? this.t.startAndConnect : this.t.actionSwitchDistro,
         danger: !!impact,
       }))
     )
@@ -714,7 +745,7 @@ export class WorkspaceStore {
         }
       }
     } catch {
-      /* 忽略损坏的本地记录，保留默认项目。 */
+      /* Ignore corrupted local records and keep the default project. */
     }
     if (!spaces.some((s) => !s.remote))
       spaces.push(projectSpace(++this.nextId, envInfo.default_root, basename(envInfo.default_root), distro));
@@ -748,7 +779,7 @@ export class WorkspaceStore {
   listSshHosts() {
     return this.request("list_ssh_hosts", {}, this.ready!.distro);
   }
-  onDisconnected(target: string, reason = "SSH 连接已断开") {
+  onDisconnected(target: string, reason = this.t.sshDisconnected) {
     if (!this.remotes.has(target)) return;
     this.remotes.set(target, { kind: "offline", reason });
     this.watchKeys.delete(target);
@@ -817,7 +848,7 @@ export class WorkspaceStore {
   }
   createSpace(path: string, name = basename(path), remote?: Remote) {
     if (!this.ready) return;
-    const root = remote && !path ? "/" : absolutePath(path);
+    const root = remote && !path ? "/" : absolutePath(path, this.lang);
     const space = projectSpace(
       ++this.nextId,
       root,
@@ -832,16 +863,16 @@ export class WorkspaceStore {
     this.switchSpace(space);
   }
   createRemote(host: string, transport: Remote["transport"], path = "", name = "") {
-    host = sshTarget(host);
+    host = sshTarget(host, this.lang);
     this.createSpace(path.trim(), name.trim() || host, { host, transport });
   }
   async renameSpace() {
     const space = this.space;
     const name = await this.ask({
-      title: "重命名项目",
+      title: this.t.renameProjectTitle,
       detail: space.rootPath,
       value: space.name,
-      action: "重命名",
+      action: this.t.rename,
     });
     if (!name?.trim()) return;
     space.name = name.trim();
@@ -851,15 +882,15 @@ export class WorkspaceStore {
   async closeSpace() {
     const space = this.space;
     if (this.spaces.length === 1) return;
-    if (space.tabs.some((t) => t.saving)) throw new Error("请等待保存完成");
-    const impact = closingImpact([space]);
+    if (space.tabs.some((t) => t.saving)) throw new Error(this.t.errWaitActiveSaves);
+    const impact = closingImpact([space], this.lang);
     if (
       impact &&
       !(await this.ask({
-        title: "关闭项目「" + space.name + "」？",
-        detail: impact + "磁盘上的项目目录会保留。",
+        title: this.t.askCloseProjectTitle(space.name),
+        detail: impact + this.t.askCloseProjectSuffix,
         danger: true,
-        action: "关闭项目",
+        action: this.t.actionCloseProject,
       }))
     )
       return;
@@ -878,7 +909,7 @@ export class WorkspaceStore {
       false,
     );
   }
-  private setRoot(path: string) {
+  private setRoot(path: string, syncCanvas = true) {
     const space = this.space;
     space.defaultRoot = false;
     space.rootPath = path;
@@ -886,6 +917,9 @@ export class WorkspaceStore {
     space.treeOffset = 0;
     space.cache.clear();
     space.expandedDirs.clear();
+    if (syncCanvas && space.tabs.some((t) => t.canvas?.followRoot)) {
+      this.run(this.retargetCanvas(space, path));
+    }
     this.persistSpaces();
     this.syncWatches();
     this.run(this.loadDir(path));
@@ -1023,11 +1057,11 @@ export class WorkspaceStore {
     if (!this.online) return;
     const status = await this.request("git_status", { path: parent(path) }, space.target);
     if (!status.is_repo || !status.repo_root) {
-      throw new Error("当前文件不在 Git 仓库中");
+      throw new Error(this.t.errNotInGitRepo);
     }
     const root = status.repo_root;
     const prefix = root === "/" ? "/" : root + "/";
-    if (!path.startsWith(prefix)) throw new Error("文件不在当前 Git 仓库根目录内");
+    if (!path.startsWith(prefix)) throw new Error(this.t.errOutsideGitRoot);
     const relPath = path.slice(prefix.length);
     const match: GitChangeItem | undefined = status.entries.find((e) => e.rel_path === relPath);
     const untracked = match?.index_status === "?" && match?.worktree_status === "?";
@@ -1042,10 +1076,10 @@ export class WorkspaceStore {
   }
   async navigate(path: string) {
     const space = this.space;
-    path = absolutePath(path);
+    path = absolutePath(path, this.lang);
     const { entry } = await this.request("stat_path", { path });
     if (space !== this.space) return;
-    if (!entry) throw new Error("路径不存在 · " + path);
+    if (!entry) throw new Error(this.t.errPathNotFound(path));
     if (isDir(entry)) this.setRoot(path);
     else {
       this.setRoot(parent(path));
@@ -1058,13 +1092,13 @@ export class WorkspaceStore {
   }
   async makeFolder(dir: string, name: string) {
     if (!name.trim() || name.includes("/") || name.includes("\0") || name === "." || name === "..")
-      throw new Error("请输入有效的文件夹名称");
+      throw new Error(this.t.errInvalidFolderName);
     const path = join(dir, name);
     await this.request("create_entry", { path, is_dir: true }, this.ready!.distro);
     return path;
   }
   private project(space: ProjectSpace) {
-    space.rows = projectTree(space.rootPath, space.cache, space.expandedDirs);
+    space.rows = projectTree(space.rootPath, space.cache, space.expandedDirs, this.lang);
     if (this.ready?.space === space) this.changed();
   }
   async loadDir(path: string, space = this.space) {
@@ -1092,14 +1126,14 @@ export class WorkspaceStore {
     try {
       localStorage.setItem("recentServiceUrls", JSON.stringify(this.recentServiceUrls));
     } catch {
-      // 忽略存储受限场景。
+      // Ignore restricted storage environments.
     }
   }
 
   openServicePreview(rawUrl?: string, space = this.space) {
     if (!this.ready) return;
-    if (space.remote) throw new Error("服务预览目前仅支持本地 WSL 项目空间");
-    const url = rawUrl ? normalizeLocalServiceUrl(rawUrl) : "";
+    if (space.remote) throw new Error(this.t.errServiceLocalOnly);
+    const url = rawUrl ? normalizeLocalServiceUrl(rawUrl, this.lang) : "";
     if (url) {
       const existing = space.tabs.find((t) => t.service?.url === url);
       if (existing) {
@@ -1154,7 +1188,7 @@ export class WorkspaceStore {
 
   navigateServicePreview(tab: Tab, rawUrl: string) {
     if (!tab.service) return;
-    const url = normalizeLocalServiceUrl(rawUrl);
+    const url = normalizeLocalServiceUrl(rawUrl, this.lang);
     tab.service.url = url;
     tab.service.nonce++;
     tab.path = url;
@@ -1168,24 +1202,244 @@ export class WorkspaceStore {
     this.changed();
   }
 
-  private syncWatches() {
+  /**
+   * Resolve the canvas project root from any directory: walk upward to the nearest Git repo root
+   * (containing a `.git` file or directory), never crossing or adopting `$HOME` or `/`; fall back
+   * to the starting directory if no repo is found. This keeps the canvas anchored at the repo root
+   * when an agent or user runs `cd src` instead of opening an empty canvas in a subdirectory.
+   */
+  async resolveCanvasProjectRoot(start: string, target = this.space.target): Promise<string> {
+    const home = target === this.ready?.distro ? this.ready.envInfo.home : undefined;
+    let dir = start;
+    for (let depth = 0; depth < 32; depth++) {
+      if (dir === "/" || (dir === home && dir !== start)) break;
+      try {
+        const { entry } = await this.request("stat_path", { path: join(dir, ".git") }, target);
+        if (entry) return dir;
+      } catch {
+        // Treat permission errors as not a repo root and continue walking up
+      }
+      const up = parent(dir);
+      if (up === dir) break;
+      dir = up;
+    }
+    return start;
+  }
+
+  private canvasRetargetSeq = new WeakMap<ProjectSpace, number>();
+  private canvasRootCache = new Map<string, string>();
+
+  private async retargetCanvas(space: ProjectSpace, from: string) {
+    const seq = (this.canvasRetargetSeq.get(space) ?? 0) + 1;
+    this.canvasRetargetSeq.set(space, seq);
+    const root = await this.resolveCanvasProjectRoot(from, space.target);
+    // Discard stale results if directory changed again, space closed, or tree navigated outside the project.
+    if (this.canvasRetargetSeq.get(space) !== seq || !this.spaces.includes(space) || space.rootPath !== from) return;
+    this.canvasRootCache.set(space.target + "::" + from, root);
+    const next = join(join(root, ".lightty"), "canvas.json");
+    let changed = false;
+    for (const tab of space.tabs) {
+      if (tab.canvas?.followRoot && tab.canvas.canvasPath !== next) {
+        tab.canvas.canvasPath = next;
+        tab.canvas.nonce++;
+        tab.path = next;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.syncWatches();
+      this.changed();
+    }
+  }
+
+  openCanvas(space = this.space) {
+    if (!this.ready) return;
+    const existing = space.tabs.find((t) => t.canvas?.followRoot);
+    if (existing) {
+      existing.canvas!.nonce++;
+      this.activate(existing, space);
+      this.syncWatches();
+      this.run(this.retargetCanvas(space, space.rootPath));
+      return existing;
+    }
+    const provisionalRoot = this.canvasRootCache.get(space.target + "::" + space.rootPath) ?? space.rootPath;
+    const canvasPath = join(join(provisionalRoot, ".lightty"), "canvas.json");
+    const empty = Text.of([""]);
+    const tab: Tab = {
+      target: space.target,
+      id: ++this.nextId,
+      path: canvasPath,
+      text: empty,
+      saved: empty,
+      meta: { status: "binary", size: 0, mtime_ns: "0" },
+      ending: "lf",
+      isDirty: false,
+      hasDiskConflict: false,
+      saving: false,
+      generation: 0,
+      rev: 0,
+      mode: "preview",
+      canvas: { canvasPath, followRoot: true, nonce: 1 },
+    };
+    space.tabs.push(tab);
+    this.activate(tab, space);
+    this.syncWatches();
+    this.run(this.retargetCanvas(space, space.rootPath));
+    return tab;
+  }
+
+  ensureCanvasWatch() {
+    this.syncWatches(true);
+  }
+
+  async statCanvasFile(canvasPath: string, target = this.space.target): Promise<Stamp | null> {
+    const { entry } = await this.request("stat_path", { path: canvasPath }, target);
+    if (!entry || entry.kind !== "file") return null;
+    return { size: entry.size, mtime_ns: entry.mtime_ns };
+  }
+
+  async readCanvasFile(
+    canvasPath: string,
+    target = this.space.target,
+  ): Promise<{ content: string; stamp: Stamp } | null> {
+    try {
+      const res = await this.request("read_text_file", { path: canvasPath }, target);
+      if (res.status !== "utf8") throw new Error(this.t.errCanvasNotUtf8);
+      return { content: res.content, stamp: { size: res.size, mtime_ns: res.mtime_ns } };
+    } catch (e) {
+      if (e instanceof RequestFailure && e.kind === "not_found") return null;
+      throw e;
+    }
+  }
+
+  async writeCanvasFile(
+    canvasPath: string,
+    content: string,
+    expectedStamp: Stamp | null,
+    target = this.space.target,
+  ): Promise<{ ok: true; stamp: Stamp } | { ok: false; conflict: true }> {
+    const dir = parent(canvasPath);
+    const { entry } = await this.request("stat_path", { path: dir }, target);
+    if (!entry) {
+      await this.request("create_entry", { path: dir, is_dir: true }, target);
+      this.syncWatches(true);
+    }
+    let stamp = expectedStamp;
+    if (!stamp) {
+      // If the UI thinks the file does not exist yet but MCP already created it on disk, trigger conflict merge instead of blind overwrite.
+      const existing = await this.statCanvasFile(canvasPath, target);
+      if (existing) return { ok: false, conflict: true };
+      try {
+        await this.request("create_entry", { path: canvasPath, is_dir: false }, target);
+      } catch (e) {
+        if (e instanceof RequestFailure && e.kind === "already_exists") {
+          return { ok: false, conflict: true };
+        }
+        throw e;
+      }
+      const created = await this.statCanvasFile(canvasPath, target);
+      if (!created) return { ok: false, conflict: true };
+      stamp = created;
+    }
+    try {
+      const saved = await this.request(
+        "write_text_file",
+        {
+          path: canvasPath,
+          content,
+          line_ending: "lf",
+          has_bom: false,
+          expected_size: stamp.size,
+          expected_mtime_ns: stamp.mtime_ns,
+          force_overwrite: false,
+        },
+        target,
+      );
+      return { ok: true, stamp: { size: saved.size, mtime_ns: saved.mtime_ns } };
+    } catch (e) {
+      if (e instanceof RequestFailure && e.kind === "write_conflict") {
+        return { ok: false, conflict: true };
+      }
+      throw e;
+    }
+  }
+
+  async locateFileInTree(rawPath: string, space = this.space) {
+    if (!this.online) return;
+    const path = absolutePath(rawPath, this.lang);
+    const { entry } = await this.request("stat_path", { path }, space.target);
+    if (!entry) throw new Error(this.t.errFileNotFound(path));
+    space.sidebarCollapsed = false;
+    space.sidebarView = "files";
+
+    const targetDir = isDir(entry) ? path : parent(path);
+    const hasHiddenSegment = (p: string, base: string) => {
+      const rel = base === "/" ? p.slice(1) : p.slice(base.length + 1);
+      return rel.split("/").some((seg) => seg.startsWith("."));
+    };
+
+    if (!within(path, space.rootPath)) {
+      if (basename(path).startsWith(".") || hasHiddenSegment(path, "/")) {
+        space.showHidden = true;
+      }
+      // Navigate the file tree to out-of-project files without rebinding the active canvas to an empty directory.
+      this.setRoot(targetDir, false);
+      await this.loadDir(targetDir, space);
+    } else {
+      if (hasHiddenSegment(path, space.rootPath) && !space.showHidden) {
+        space.showHidden = true;
+        space.cache.clear();
+      }
+      // Expand directories step by step from the project root down to the target file's parent
+      const rel = space.rootPath === "/" ? targetDir.slice(1) : targetDir.slice(space.rootPath.length).replace(/^\/+/, "");
+      const chain: string[] = [space.rootPath];
+      let cur = space.rootPath;
+      for (const seg of rel ? rel.split("/") : []) {
+        cur = join(cur, seg);
+        space.expandedDirs.add(cur);
+        chain.push(cur);
+      }
+      this.syncWatches();
+      for (const dir of chain) {
+        await this.loadDir(dir, space);
+      }
+    }
+
+    if (space !== this.space) return;
+    const resolved =
+      space.cache.get(parent(path))?.entries.find((item) => item.path === path) ?? entry;
+    space.selected = resolved;
+    space.scrollTargetPath = resolved.path;
+    space.scrollTargetSeq = (space.scrollTargetSeq ?? 0) + 1;
+    this.changed();
+  }
+
+  async runCanvasNode(nodeId: string, projectRoot = this.root, space = this.space) {
+    if (!this.ready) throw new Error(this.t.errNotConnectedWsl);
+    if (space.remote) throw new Error(this.t.errRemoteCanvasRun);
+    return invoke<string>("run_canvas_node", {
+      distro: this.ready.distro,
+      project_root: projectRoot,
+      node_id: nodeId,
+    });
+  }
+
+  private syncWatches(force = false) {
     if (!this.ready) return;
     for (const target of new Set(this.spaces.map((s) => s.target).concat([...this.watchKeys.keys()]))) {
       if (target !== this.ready.distro && this.remotes.get(target)?.kind !== "online") continue;
       const others = this.tabs
         .filter((t) => !t.service && t.target === target && !this.space.tabs.includes(t))
-        .map((t) => t.path);
+        .map((t) => (t.canvas ? t.canvas.canvasPath : t.path));
+      const activePaths = this.space.tabs
+        .filter((t) => !t.service)
+        .map((t) => (t.canvas ? t.canvas.canvasPath : t.path));
       const dirs =
         target === this.space.target
-          ? watchDirs(
-              this.root,
-              this.space.expandedDirs,
-              this.space.tabs.filter((t) => !t.service).map((t) => t.path),
-              others,
-            )
+          ? watchDirs(this.root, this.space.expandedDirs, activePaths, others)
           : [...new Set(others.map(parent))].slice(0, 256);
       const key = JSON.stringify(dirs);
-      if (key === (this.watchKeys.get(target) ?? "[]")) continue;
+      if (!force && key === (this.watchKeys.get(target) ?? "[]")) continue;
       this.watchKeys.set(target, key);
       this.run(
         this.request("sync_watches", { dirs }, target).catch((e) => {
@@ -1211,7 +1465,7 @@ export class WorkspaceStore {
     this.changed();
     if (!isDir(entry)) {
       if (entry.kind === "other" || entry.kind === "broken_symlink")
-        throw new Error("无法打开特殊文件或失效链接");
+        throw new Error(this.t.errCannotOpenSpecial);
       return this.open(entry.path);
     }
     if (this.space.expandedDirs.has(entry.path)) {
@@ -1236,18 +1490,19 @@ export class WorkspaceStore {
     space.openSequence++;
     space.inspectorCollapsed = false;
     space.activeId = tab.id;
-    space.selected = tab.service
-      ? undefined
-      : space.cache.get(parent(tab.path))?.entries.find((entry) => entry.path === tab.path);
+    space.selected =
+      tab.service || tab.canvas
+        ? undefined
+        : space.cache.get(parent(tab.path))?.entries.find((entry) => entry.path === tab.path);
     this.changed();
   }
   private async open(path: string, space = this.space) {
-    const tab = space.tabs.find((t) => !t.diff && !t.service && t.path === path);
+    const tab = space.tabs.find((t) => !t.diff && !t.service && !t.canvas && t.path === path);
     if (tab) return this.activate(tab, space);
     const ticket = ++space.openSequence;
     const data = await this.request("read_text_file", { path }, space.target);
     if (!this.spaces.includes(space)) return;
-    const opened = space.tabs.find((t) => !t.diff && !t.service && t.path === path);
+    const opened = space.tabs.find((t) => !t.diff && !t.service && !t.canvas && t.path === path);
     if (opened) {
       if (ticket === space.openSequence) this.activate(opened, space);
       return;
@@ -1276,9 +1531,9 @@ export class WorkspaceStore {
     if (
       tab.isDirty &&
       !(await this.ask({
-        title: "关闭 " + basename(tab.path) + "？",
-        detail: "关闭后将丢失未保存的修改。",
-        action: "放弃修改",
+        title: this.t.askCloseFileTitle(basename(tab.path)),
+        detail: this.t.askCloseFileDetail,
+        action: this.t.actionDiscardChanges,
         danger: true,
       }))
     )
@@ -1321,14 +1576,14 @@ export class WorkspaceStore {
     let expected: Stamp = tab.meta;
     if (mode === "copy") {
       const name = await this.ask({
-        title: "另存为新文件",
+        title: this.t.saveAsNewFile,
         value: tab.path + ".copy",
-        detail: "请输入新的 Linux 绝对路径，已有文件不会被覆盖。",
-        action: "另存为",
+        detail: this.t.askSaveAsDetail,
+        action: this.t.actionSaveAs,
       });
       if (!name) return;
       if (!name.startsWith("/") || this.tabs.some((t) => t.target === tab.target && t.path === name))
-        throw new Error("请输入未占用的绝对路径");
+        throw new Error(this.t.errUnusedAbsPath);
       target = name;
     }
     tab.saving = true;
@@ -1337,7 +1592,7 @@ export class WorkspaceStore {
       if (mode === "copy") {
         await this.request("create_entry", { path: target, is_dir: false }, tab.target);
         const { entry } = await this.request("stat_path", { path: target }, tab.target);
-        if (entry?.kind !== "file" || entry.size !== 0) throw new Error("目标文件已变更");
+        if (entry?.kind !== "file" || entry.size !== 0) throw new Error(this.t.errTargetChangedUnexpectedly);
         expected = entry;
       }
       const { text, ending } = tab;
@@ -1379,6 +1634,11 @@ export class WorkspaceStore {
 
   async inspect(tab: Tab, discard = false) {
     if (tab.service) return;
+    if (tab.canvas) {
+      tab.canvas.nonce++;
+      this.changed();
+      return;
+    }
     if (tab.diff) {
       const owner = this.spaces.find((s) => s.tabs.includes(tab));
       if (owner) return this.refreshDiff(tab, owner);
@@ -1401,7 +1661,7 @@ export class WorkspaceStore {
         this.changed();
         return;
       }
-      // lstat 返回软链接自身的属性，须读取真实目标才能对比版本。
+      // lstat returns symlink metadata; read the real target to compare revisions.
       if (entry.kind !== "symlink_file") {
         if (sameStamp(entry, meta)) return;
         if (tab.isDirty) {
@@ -1435,8 +1695,21 @@ export class WorkspaceStore {
       }
       if (this.space.sidebarView === "git") this.scheduleGitStatus(this.space);
     }
+    let needResyncWatch = false;
     for (const tab of this.tabs) {
       if (tab.service || tab.target !== event.distro) continue;
+      if (tab.canvas) {
+        const cpath = tab.canvas.canvasPath;
+        const rootDir = parent(parent(cpath));
+        if (dirs.has(rootDir)) {
+          // .lightty directory may have just been created by external MCP; force re-registering inotify watches.
+          needResyncWatch = true;
+        }
+        if (dirs.has(parent(cpath)) || dirs.has(rootDir) || event.paths.includes(cpath)) {
+          tab.canvas.nonce++;
+        }
+        continue;
+      }
       if (!dirs.has(parent(tab.path)) && !event.paths.includes(tab.path)) continue;
       if (
         tab.preview === "html" &&
@@ -1445,6 +1718,10 @@ export class WorkspaceStore {
         tab.rev++;
       this.run(this.inspect(tab));
     }
+    if (needResyncWatch) {
+      this.watchKeys.delete(event.distro);
+      this.syncWatches();
+    }
     this.changed();
   }
 
@@ -1452,14 +1729,14 @@ export class WorkspaceStore {
     const space = this.space;
     const dir = this.targetDir;
     const name = await this.ask({
-      title: is_dir ? "新建文件夹" : "新建文件",
+      title: is_dir ? this.t.newFolder : this.t.newFile,
       detail: dir,
       value: "",
-      action: "创建",
+      action: this.t.create,
     });
     if (!name) return;
     if (name.includes("/") || name === "." || name === "..")
-      throw new Error("名称不能包含路径分隔符或为 .、..");
+      throw new Error(this.t.errInvalidEntryName);
     const path = join(dir, name);
     await this.request("create_entry", { path, is_dir }, space.target);
     if (!this.spaces.includes(space)) return;
@@ -1473,18 +1750,18 @@ export class WorkspaceStore {
     const space = this.space;
     const from = entry.path;
     const name = await this.ask({
-      title: "重命名",
+      title: this.t.rename,
       detail: parent(from),
       value: entry.name,
-      action: "重命名",
+      action: this.t.rename,
     });
     if (!name || name === entry.name) return;
-    if (name.includes("/") || name === "." || name === "..") throw new Error("请输入有效名称");
+    if (name.includes("/") || name === "." || name === "..") throw new Error(this.t.errInvalidName);
     const to = join(parent(from), name);
     const move = (p: string) => (within(p, from) ? to + p.slice(from.length) : p);
     await this.request("rename_entry", { from, to }, space.target);
     for (const t of this.tabs)
-      if (!t.service && t.target === space.target && within(t.path, from)) {
+      if (!t.service && !t.canvas && t.target === space.target && within(t.path, from)) {
         t.path = move(t.path);
         t.preview = previewKind(t.path);
         if (!t.preview) t.mode = "edit";
@@ -1510,13 +1787,19 @@ export class WorkspaceStore {
 
   async remove(entry: DirEntryItem) {
     const space = this.space;
-    const affected = this.tabs.filter((t) => !t.service && t.target === space.target && within(t.path, entry.path));
-    if (affected.some((t) => t.saving)) throw new Error("请等待保存完成");
-    const detail =
-      entry.path +
-      (entry.kind === "directory" ? " 及其全部内容" : "") +
-      " 将被永久删除。未保存的修改会保留在标签中。";
-    if (!(await this.ask({ title: "删除 " + entry.name + "？", detail, action: "确认删除", danger: true })))
+    const affected = this.tabs.filter(
+      (t) => !t.service && !t.canvas && t.target === space.target && within(t.path, entry.path),
+    );
+    if (affected.some((t) => t.saving)) throw new Error(this.t.errWaitActiveSaves);
+    const detail = this.t.askDeleteDetail(entry.path, entry.kind === "directory");
+    if (
+      !(await this.ask({
+        title: this.t.askDeleteTitle(entry.name),
+        detail,
+        action: this.t.deleteAction,
+        danger: true,
+      }))
+    )
       return;
     await this.request(
       "delete_entry",
@@ -1547,7 +1830,7 @@ export class WorkspaceStore {
     });
   }
   reveal(path: string, is_dir = false) {
-    if (this.space.remote) return Promise.reject(new Error("远程文件没有本地 UNC 路径"));
+    if (this.space.remote) return Promise.reject(new Error(this.t.errRemoteNoUnc));
     return invoke("show_in_explorer", { distro: this.ready!.distro, path, is_dir });
   }
 }

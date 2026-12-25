@@ -1,6 +1,7 @@
 mod fs_ops;
 mod git_ops;
 mod herdr;
+mod local_config;
 mod preview_guard;
 mod pty;
 mod ssh_config;
@@ -8,6 +9,7 @@ mod usage;
 mod usage_audit;
 mod usage_risk;
 mod usage_root;
+mod usage_singbox;
 mod usage_time;
 mod watcher;
 
@@ -20,7 +22,7 @@ use protocol::{
 use pty::Action;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
 use std::path::Path;
 use std::process::ExitCode;
@@ -33,13 +35,13 @@ fn error_frame(id: u32, message: &str) -> Frame {
     let response = HelperResponse::Error(HelperError::Io {
         message: message.into(),
     });
-    Frame::json(FrameKind::RpcResponse, id, &response).expect("固定错误响应应能编码")
+    Frame::json(FrameKind::RpcResponse, id, &response).expect("static error response should encode")
 }
 
 fn reply(out: &Sender<Frame>, id: u32, result: Response) {
     let response = result.unwrap_or_else(HelperResponse::Error);
     let (head, body) =
-        response_parts(id, response).unwrap_or_else(|_| (error_frame(id, "响应无法编码"), None));
+        response_parts(id, response).unwrap_or_else(|_| (error_frame(id, "failed to encode response"), None));
     if out.send(head).is_err() {
         return;
     }
@@ -56,16 +58,34 @@ fn reply(out: &Sender<Frame>, id: u32, result: Response) {
     }
 }
 
-fn preview(out: &Sender<Frame>, id: u32, root: GuestPosixPath, path: String) {
-    let (mut file, mut remaining) = match preview_guard::open(root.as_ref(), &path) {
+fn preview(
+    out: &Sender<Frame>,
+    id: u32,
+    root: GuestPosixPath,
+    path: String,
+    offset: u64,
+    max_bytes: Option<u64>,
+) {
+    let (mut file, total_size) = match preview_guard::open(root.as_ref(), &path) {
         Ok(info) => info,
         Err(err) => return reply(out, id, Err(err)),
+    };
+    let mut remaining = if offset >= total_size {
+        0
+    } else {
+        if offset > 0
+            && let Err(e) = file.seek(SeekFrom::Start(offset))
+        {
+            return reply(out, id, Err(at(root.as_ref())(e)));
+        }
+        (total_size - offset).min(max_bytes.unwrap_or(u64::MAX))
     };
     reply(
         out,
         id,
         Ok(HelperResponse::StreamOpened {
             size: remaining,
+            total_size: Some(total_size),
             mime_hint: None,
         }),
     );
@@ -160,7 +180,7 @@ fn file_request(request: HelperRequest) -> Response {
         | UsageAuditSummary { .. }
         | UsageAuditToolDetail { .. }
         | UsageAuditSearch { .. }
-        | UsageRootTokens { .. } => unreachable!("非文件操作由独立通道处理"),
+        | UsageRootTokens { .. } => unreachable!("non-file operations are handled on dedicated channels"),
     })
 }
 
@@ -169,7 +189,7 @@ fn serve() -> io::Result<()> {
     write_magic(&mut output)?;
     read_magic(io::stdin().lock())?;
 
-    // 单线程写帧，短队列限制大流预取量。独立的文件线程按到达顺序执行修改。
+    // Single writer thread with a short queue to cap large-stream prefetch. Dedicated file thread executes mutations in arrival order.
     let (out, frames) = bounded::<Frame>(4);
     let (pool, control) = pty::Pool::new(out.clone())?;
     let herdr_stop = herdr::Stop::new()?;
@@ -196,7 +216,7 @@ fn serve() -> io::Result<()> {
     thread::spawn(move || control.stop(dispatch(out, &control)));
     let result = pool.run();
     herdr_stop.trigger();
-    // 宿主关闭输入时可能已停止读输出，不能无限等待写端解除阻塞。
+    // The host may stop reading stdout when closing stdin; do not wait indefinitely for the writer to unblock.
     let _ = drained.recv_timeout(Duration::from_millis(50));
     result
 }
@@ -210,7 +230,7 @@ fn dispatch(out: Sender<Frame>, control: &pty::Control) -> io::Result<()> {
             reply(&file_out, id, file_request(request));
         }
     });
-    // Git 查询在独立线程执行，避免大仓库或 9p 目录阻塞普通文件浏览与编辑。
+    // Run Git queries on a dedicated thread so large repos or 9p dirs do not block file browsing and editing.
     let (git_tx, git_rx) = bounded(8);
     let git_out = out.clone();
     thread::spawn(move || {
@@ -218,7 +238,7 @@ fn dispatch(out: Sender<Frame>, control: &pty::Control) -> io::Result<()> {
             reply(&git_out, id, file_request(request));
         }
     });
-    // 两个用量数据面各用独立线程：行为审计与多 Agent Token 统计互不阻塞，且不影响 PTY 与文件操作。
+    // Use separate threads for both usage data planes so behavior audit and Root Token never block each other, PTYs, or file ops.
     let (audit_tx, audit_rx) = bounded(8);
     let audit_out = out.clone();
     thread::spawn(move || {
@@ -244,8 +264,8 @@ fn dispatch(out: Sender<Frame>, control: &pty::Control) -> io::Result<()> {
         let jobs = jobs.clone();
         let out = out.clone();
         thread::spawn(move || {
-            for (id, root, path) in jobs {
-                preview(&out, id, root, path);
+            for (id, root, path, offset, max_bytes) in jobs {
+                preview(&out, id, root, path, offset, max_bytes);
             }
         });
     }
@@ -297,7 +317,11 @@ fn dispatch(out: Sender<Frame>, control: &pty::Control) -> io::Result<()> {
             HelperRequest::OpenPreviewStream {
                 preview_root,
                 relative_path,
-            } => streams.try_send((id, preview_root, relative_path)).is_ok(),
+                offset,
+                max_bytes,
+            } => streams
+                .try_send((id, preview_root, relative_path, offset, max_bytes))
+                .is_ok(),
             HelperRequest::SyncWatches { dirs } => watches.try_send((id, dirs)).is_ok(),
             HelperRequest::GitStatus { .. } | HelperRequest::GitDiff { .. } => {
                 git_tx.try_send((id, request)).is_ok()
@@ -309,8 +333,8 @@ fn dispatch(out: Sender<Frame>, control: &pty::Control) -> io::Result<()> {
             _ => files.try_send((id, request)).is_ok(),
         };
         if !queued {
-            // 输出反压时仍需观察 stdin 的挂断，避免宿主停读后双方互等。
-            let mut busy = error_frame(id, "请求队列已满");
+            // Still watch for stdin hangup under output backpressure so neither peer deadlocks if the host stops reading.
+            let mut busy = error_frame(id, "request queue is full");
             while let Err(SendTimeoutError::Timeout(frame)) =
                 out.send_timeout(busy, Duration::from_millis(10))
             {
@@ -332,13 +356,13 @@ fn main() -> ExitCode {
         if arg == "--self-check" && args.next().is_none() {
             return ExitCode::SUCCESS;
         }
-        eprintln!("用法：wsl-helper [--self-check]");
+        eprintln!("Usage: wsl-helper [--self-check]");
         return ExitCode::from(2);
     }
     match serve() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("助手通信失败：{e}");
+            eprintln!("helper communication failed: {e}");
             ExitCode::FAILURE
         }
     }

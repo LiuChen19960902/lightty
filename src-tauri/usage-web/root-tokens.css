@@ -1,6 +1,6 @@
-/* Multi-Agent Token Studio — Scoped Precision Light Theme
+/* Root Token Studio — Scoped Apple HIG Precision Light Theme
  * Strictly scoped to #view-rootTokens and .rt-* selectors.
- * Zero shared selector overrides.
+ * Zero shared selector overrides; zero impact on behavior audit views.
  */
 
 #view-rootTokens {
@@ -1821,7 +1821,7 @@
   color: var(--text-tertiary);
 }
 
-/* Responsive Breakpoints */
+/* Responsive Breakpoints (mygo min width is 940px, also clean below) */
 @media (max-width: 1060px) {
   .rt-hero-main {
     grid-template-columns: 1fr;

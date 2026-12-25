@@ -1,0 +1,1286 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+} from "react";
+import {
+  Background,
+  Controls,
+  Handle,
+  MiniMap,
+  Position,
+  ReactFlow,
+  ReactFlowProvider,
+  addEdge,
+  useReactFlow,
+  type Connection,
+  type Edge,
+  type EdgeChangeset,
+  type Node,
+  type NodeChangeset,
+  type NodeProps,
+  type OnSelectionChangeParams,
+} from "@xyflow/react";
+import "@xyflow/react/dist/style.css";
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Check,
+  Copy,
+  Film,
+  FolderOpen,
+  Image as ImageIcon,
+  LayoutGrid,
+  Loader2,
+  LocateFixed,
+  Maximize2,
+  Play,
+  Plug,
+  RefreshCw,
+  Sparkles,
+  Trash2,
+  Type,
+  X,
+} from "lucide-react";
+import { basename, parent, type WorkspaceStore } from "../state/workspaceStore";
+import type { PreviewSession, Stamp, Tab } from "../types/domain";
+import {
+  autoPositionNode,
+  defaultNodeData,
+  emptyCanvasDocument,
+  isImagePath,
+  isVideoPath,
+  layoutCanvasGraph,
+  mergeCanvasDocuments,
+  newNodeId,
+  normalizeCanvasDocument,
+  nowIso,
+  type CanvasDocument,
+  type CanvasEdgeDoc,
+  type CanvasNodeData,
+  type CanvasNodeDoc,
+  type CanvasNodeStatus,
+  type CanvasNodeType,
+} from "./types";
+import "./canvas.css";
+
+interface FlowNodeData extends Record<string, unknown> {
+  nodeType: CanvasNodeType;
+  title: string;
+  data: CanvasNodeData;
+  status: CanvasNodeStatus;
+  error?: string | null;
+  updated_at?: string;
+}
+
+type FlowNode = Node<FlowNodeData, CanvasNodeType>;
+
+interface CanvasActions {
+  store: WorkspaceStore;
+  lang: WorkspaceStore["lang"];
+  isRemote: boolean;
+  runningIds: Set<string>;
+  resolveMediaUrl: (path: string, rev?: string) => string | undefined;
+  updateNode: (
+    id: string,
+    patch: { title?: string; data?: Partial<CanvasNodeData>; status?: CanvasNodeStatus; error?: string | null },
+  ) => void;
+  deleteNode: (id: string) => void;
+  runNode: (id: string) => void;
+  locateFile: (path: string) => void;
+  revealFile: (path: string) => void;
+  openLightbox: (path: string, url: string) => void;
+}
+
+const CanvasCtx = createContext<CanvasActions | null>(null);
+
+function useCanvasActions(): CanvasActions {
+  const ctx = useContext(CanvasCtx);
+  if (!ctx) throw new Error("CanvasCtx missing");
+  return ctx;
+}
+
+function PromptNode({ id, data, selected }: NodeProps<FlowNode>) {
+  const ctx = useCanvasActions();
+  const { t } = ctx.store;
+  const text = typeof data.data.text === "string" ? data.data.text : "";
+  return (
+    <div className={"cv-node" + (selected ? " is-selected" : "")}>
+      <div className="cv-node-head">
+        <Type />
+        <input
+          className="cv-node-title nodrag"
+          value={data.title}
+          aria-label={t.promptTitleAria}
+          onChange={(e) => ctx.updateNode(id, { title: e.target.value })}
+        />
+        <button
+          className="cv-icon-btn danger nodrag"
+          title={t.deleteNode}
+          onClick={() => ctx.deleteNode(id)}
+        >
+          <Trash2 />
+        </button>
+      </div>
+      <div className="cv-node-body">
+        <textarea
+          className="cv-textarea nodrag nowheel"
+          placeholder={t.promptPlaceholder}
+          value={text}
+          onChange={(e) => ctx.updateNode(id, { data: { text: e.target.value } })}
+        />
+      </div>
+      <Handle type="source" position={Position.Right} id="text" />
+    </div>
+  );
+}
+
+function MediaFileFooter({ path, onZoom, url }: { path: string; onZoom?: () => void; url?: string }) {
+  const ctx = useCanvasActions();
+  const { t } = ctx.store;
+  const [copied, setCopied] = useState(false);
+  if (!path) return null;
+  return (
+    <div className="cv-file-bar nodrag">
+      <button
+        className="cv-file-locate"
+        title={t.locateInTreeWithPath(path)}
+        onClick={(e) => {
+          e.stopPropagation();
+          ctx.locateFile(path);
+        }}
+      >
+        <LocateFixed />
+        <span>{basename(path)}</span>
+      </button>
+      {onZoom && url && (
+        <button
+          className="cv-icon-btn"
+          title={t.zoomFullImage}
+          onClick={(e) => {
+            e.stopPropagation();
+            onZoom();
+          }}
+        >
+          <Maximize2 />
+        </button>
+      )}
+      {!ctx.isRemote && (
+        <button
+          className="cv-icon-btn"
+          title={t.showInWinExplorer}
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.revealFile(path);
+          }}
+        >
+          <FolderOpen />
+        </button>
+      )}
+      <button
+        className="cv-icon-btn"
+        title={t.copyLinuxPath}
+        onClick={(e) => {
+          e.stopPropagation();
+          void navigator.clipboard.writeText(path).catch(() => {});
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1200);
+        }}
+      >
+        {copied ? <Check /> : <Copy />}
+      </button>
+    </div>
+  );
+}
+
+function ImageNode({ id, data, selected }: NodeProps<FlowNode>) {
+  const ctx = useCanvasActions();
+  const { t } = ctx.store;
+  const path = typeof data.data.path === "string" ? data.data.path : "";
+  const url = path ? ctx.resolveMediaUrl(path, data.updated_at) : undefined;
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [url]);
+  return (
+    <div className={"cv-node" + (selected ? " is-selected" : "")}>
+      <Handle type="target" position={Position.Left} id="media" />
+      <div className="cv-node-head">
+        <ImageIcon />
+        <input
+          className="cv-node-title nodrag"
+          value={data.title}
+          aria-label={t.imageNodeTitleAria}
+          onChange={(e) => ctx.updateNode(id, { title: e.target.value })}
+        />
+        <button
+          className="cv-icon-btn danger nodrag"
+          title={t.deleteNode}
+          onClick={() => ctx.deleteNode(id)}
+        >
+          <Trash2 />
+        </button>
+      </div>
+      <div className="cv-node-body">
+        <div className="cv-media-frame">
+          {url && !imgFailed ? (
+            <img
+              src={url}
+              alt={data.title}
+              className="nodrag"
+              title={t.imageNodeClickTitle(path)}
+              onClick={() => ctx.locateFile(path)}
+              onDoubleClick={() => ctx.openLightbox(path, url)}
+              onError={() => setImgFailed(true)}
+            />
+          ) : (
+            <div className="cv-media-empty">
+              <ImageIcon />
+              <span>
+                {imgFailed ? t.imageLoadFailed : path ? t.loadingImage : t.waitingImage}
+              </span>
+            </div>
+          )}
+        </div>
+        <MediaFileFooter
+          path={path}
+          url={url}
+          onZoom={url ? () => ctx.openLightbox(path, url) : undefined}
+        />
+        <input
+          className="cv-input nodrag"
+          placeholder="/path/to/image.png"
+          value={path}
+          onChange={(e) =>
+            ctx.updateNode(id, {
+              data: { path: e.target.value },
+              status: e.target.value.trim() ? "done" : "idle",
+            })
+          }
+        />
+      </div>
+      <Handle type="source" position={Position.Right} id="image" />
+    </div>
+  );
+}
+
+function VideoNode({ id, data, selected }: NodeProps<FlowNode>) {
+  const ctx = useCanvasActions();
+  const { t } = ctx.store;
+  const path = typeof data.data.path === "string" ? data.data.path : "";
+  const url = path ? ctx.resolveMediaUrl(path, data.updated_at) : undefined;
+  const [vidFailed, setVidFailed] = useState(false);
+  useEffect(() => {
+    setVidFailed(false);
+  }, [url]);
+  return (
+    <div className={"cv-node is-video" + (selected ? " is-selected" : "")}>
+      <Handle type="target" position={Position.Left} id="media" />
+      <div className="cv-node-head">
+        <Film />
+        <input
+          className="cv-node-title nodrag"
+          value={data.title}
+          aria-label={t.videoNodeTitleAria}
+          onChange={(e) => ctx.updateNode(id, { title: e.target.value })}
+        />
+        {path && (
+          <button
+            className="cv-icon-btn nodrag"
+            title={t.locateVideoWithPath(path)}
+            onClick={() => ctx.locateFile(path)}
+          >
+            <LocateFixed />
+          </button>
+        )}
+        <button
+          className="cv-icon-btn danger nodrag"
+          title={t.deleteNode}
+          onClick={() => ctx.deleteNode(id)}
+        >
+          <Trash2 />
+        </button>
+      </div>
+      <div className="cv-node-body">
+        <div className="cv-media-frame">
+          {url && !vidFailed ? (
+            <video src={url} controls preload="metadata" className="nodrag" onError={() => setVidFailed(true)} />
+          ) : (
+            <div className="cv-media-empty">
+              <Film />
+              <span>
+                {vidFailed ? t.videoLoadFailed : path ? t.loadingVideo : t.waitingVideo}
+              </span>
+            </div>
+          )}
+        </div>
+        <MediaFileFooter path={path} />
+        <input
+          className="cv-input nodrag"
+          placeholder="/path/to/video.mp4"
+          value={path}
+          onChange={(e) =>
+            ctx.updateNode(id, {
+              data: { path: e.target.value },
+              status: e.target.value.trim() ? "done" : "idle",
+            })
+          }
+        />
+      </div>
+      <Handle type="source" position={Position.Right} id="video" />
+    </div>
+  );
+}
+
+/** Treat on-disk `running` older than runner timeout (300s) + Tauri safety margin (30s) + buffer as interrupted. */
+const RUN_STALE_MS = 6 * 60 * 1000;
+
+function GeneratorNode({ id, data, selected }: NodeProps<FlowNode>) {
+  const ctx = useCanvasActions();
+  const { t } = ctx.store;
+  const localRunning = ctx.runningIds.has(id);
+  const diskRunning = data.status === "running";
+  const updatedMs = data.updated_at ? Date.parse(data.updated_at) : Number.NaN;
+  const stale =
+    diskRunning && !localRunning && (!Number.isFinite(updatedMs) || Date.now() - updatedMs > RUN_STALE_MS);
+  const running = localRunning || (diskRunning && !stale);
+  const [, forceTick] = useState(0);
+  // Force a rerender once the stale deadline expires so a stuck Running button can be re-run.
+  useEffect(() => {
+    if (!diskRunning || localRunning || stale || !Number.isFinite(updatedMs)) return;
+    const timer = setTimeout(() => forceTick((x) => x + 1), RUN_STALE_MS - (Date.now() - updatedMs) + 500);
+    return () => clearTimeout(timer);
+  }, [diskRunning, localRunning, stale, updatedMs]);
+  const mediaKind = data.data.media_kind === "video" ? "video" : "image";
+  const provider = typeof data.data.provider === "string" ? data.data.provider : "";
+  const model = typeof data.data.model === "string" ? data.data.model : "gpt-image-2";
+  const size = typeof data.data.size === "string" ? data.data.size : "1024x1024";
+  return (
+    <div className={"cv-node" + (selected ? " is-selected" : "")}>
+      <Handle type="target" position={Position.Left} id="prompt" style={{ top: "36%" }} />
+      <Handle type="target" position={Position.Left} id="ref_image" style={{ top: "68%" }} />
+      <div className="cv-node-head">
+        <Sparkles />
+        <input
+          className="cv-node-title nodrag"
+          value={data.title}
+          aria-label={t.generatorNodeTitleAria}
+          onChange={(e) => ctx.updateNode(id, { title: e.target.value })}
+        />
+        <span
+          className={"cv-badge " + (running ? "running" : stale ? "error" : data.status)}
+          title={stale ? t.staleTooltip : undefined}
+        >
+          {running ? t.canvasStatus.running : stale ? t.canvasStatus.stale : t.canvasStatus[data.status]}
+        </span>
+        <button
+          className="cv-icon-btn danger nodrag"
+          title={t.deleteNode}
+          onClick={() => ctx.deleteNode(id)}
+        >
+          <Trash2 />
+        </button>
+      </div>
+      <div className="cv-node-body">
+        <div className="cv-field-row">
+          <label>{t.fieldType}</label>
+          <select
+            className="cv-select nodrag"
+            value={mediaKind}
+            onChange={(e) =>
+              ctx.updateNode(id, { data: { media_kind: e.target.value as "image" | "video" } })
+            }
+          >
+            <option value="image">{t.mediaImage}</option>
+            <option value="video">{t.mediaVideo}</option>
+          </select>
+        </div>
+        <div className="cv-field-row">
+          <label>{t.fieldProvider}</label>
+          <input
+            className="cv-input nodrag"
+            value={provider}
+            title={t.providerTitle}
+            onChange={(e) => ctx.updateNode(id, { data: { provider: e.target.value } })}
+          />
+        </div>
+        <div className="cv-field-row">
+          <label>{t.fieldModel}</label>
+          <input
+            className="cv-input nodrag"
+            value={model}
+            onChange={(e) => ctx.updateNode(id, { data: { model: e.target.value } })}
+          />
+        </div>
+        <div className="cv-field-row">
+          <label>{t.fieldSize}</label>
+          <select
+            className="cv-select nodrag"
+            value={size}
+            onChange={(e) => ctx.updateNode(id, { data: { size: e.target.value } })}
+          >
+            <option value="1024x1024">1024x1024</option>
+            <option value="1536x1024">1536x1024</option>
+            <option value="1024x1536">1024x1536</option>
+            <option value="auto">auto</option>
+          </select>
+        </div>
+        {data.error && <div className="cv-error-box">{data.error}</div>}
+        <button
+          className="cv-run-btn nodrag"
+          disabled={running || ctx.isRemote}
+          title={ctx.isRemote ? t.remoteRunTooltip : t.localRunTooltip}
+          onClick={() => ctx.runNode(id)}
+        >
+          {running ? <Loader2 className="cv-spin" /> : <Play />}
+          {running ? t.generating : ctx.isRemote ? t.runViaAgentMcp : stale ? t.rerun : t.runNode}
+        </button>
+      </div>
+      <Handle type="source" position={Position.Right} id="output" />
+    </div>
+  );
+}
+
+const NODE_TYPES_MAP = {
+  prompt: PromptNode,
+  image: ImageNode,
+  video: VideoNode,
+  generator: GeneratorNode,
+};
+
+/** Parse `{"error": "..."}` written to stderr by `lightty-canvas-mcp`, or return raw text as-is. */
+function runnerErrorMessage(e: unknown, fallback: string): string {
+  const raw = (e instanceof Error ? e.message : String(e)).trim();
+  const lastLine = raw.split("\n").at(-1)?.trim() ?? "";
+  for (const candidate of [raw, lastLine]) {
+    try {
+      const parsed = JSON.parse(candidate) as { error?: unknown };
+      if (typeof parsed?.error === "string" && parsed.error) return parsed.error;
+    } catch {
+      // Non-JSON output
+    }
+  }
+  return raw || fallback;
+}
+
+function docToFlowNodes(doc: CanvasDocument): FlowNode[] {
+  const selectedSet = new Set(doc.ui?.selected_node_ids ?? []);
+  return doc.nodes.map((n) => ({
+    id: n.id,
+    type: n.type,
+    position: { x: n.position.x, y: n.position.y },
+    selected: selectedSet.has(n.id),
+    data: {
+      nodeType: n.type,
+      title: n.title,
+      data: n.data,
+      status: n.status,
+      error: n.error,
+      updated_at: n.updated_at,
+    },
+  }));
+}
+
+function docToFlowEdges(doc: CanvasDocument): Edge[] {
+  return doc.edges.map((e) => ({
+    id: e.id,
+    source: e.source,
+    sourceHandle: e.source_handle ?? undefined,
+    target: e.target,
+    targetHandle: e.target_handle ?? undefined,
+    animated: false,
+  }));
+}
+
+function flowToDoc(
+  prev: CanvasDocument,
+  nodes: FlowNode[],
+  edges: Edge[],
+  selectedIds: string[],
+): CanvasDocument {
+  const prevById = new Map(prev.nodes.map((n) => [n.id, n]));
+  const docNodes: CanvasNodeDoc[] = nodes.map((n) => {
+    const old = prevById.get(n.id);
+    return {
+      id: n.id,
+      type: (n.type ?? n.data.nodeType) as CanvasNodeType,
+      title: n.data.title,
+      position: { x: Math.round(n.position.x * 10) / 10, y: Math.round(n.position.y * 10) / 10 },
+      ...(old?.size ? { size: old.size } : {}),
+      data: n.data.data,
+      status: n.data.status,
+      error: n.data.error ?? null,
+      updated_at: n.data.updated_at ?? nowIso(),
+      ...(old?.last_run_at ? { last_run_at: old.last_run_at } : {}),
+      ...(old?.output_paths ? { output_paths: old.output_paths } : {}),
+    };
+  });
+  const docEdges: CanvasEdgeDoc[] = edges.map((e) => ({
+    id: e.id,
+    source: e.source,
+    source_handle: e.sourceHandle ?? null,
+    target: e.target,
+    target_handle: e.targetHandle ?? null,
+  }));
+  return {
+    version: 1,
+    revision: prev.revision + 1,
+    updated_at: nowIso(),
+    viewport: prev.viewport,
+    ui: { selected_node_ids: selectedIds },
+    nodes: docNodes,
+    edges: docEdges,
+  };
+}
+
+function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
+  const canvas = tab.canvas!;
+  const canvasPath = canvas.canvasPath;
+  const projectRoot = parent(parent(canvasPath));
+  const rf = useReactFlow<FlowNode, Edge>();
+
+  const [nodes, setNodes] = useState<FlowNode[]>([]);
+  const [edges, setEdges] = useState<Edge[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [showMcpHelp, setShowMcpHelp] = useState(false);
+  const [copiedMcp, setCopiedMcp] = useState(false);
+  const [lightbox, setLightbox] = useState<{ path: string; url: string } | null>(null);
+  const [runningIds, setRunningIds] = useState<Set<string>>(() => new Set());
+  const [mediaSessions, setMediaSessions] = useState<Record<string, PreviewSession>>({});
+
+  const docRef = useRef<CanvasDocument>(emptyCanvasDocument());
+  const baseDocRef = useRef<CanvasDocument>(emptyCanvasDocument());
+  const diskStampRef = useRef<Stamp | null>(null);
+  const nodesRef = useRef<FlowNode[]>(nodes);
+  const edgesRef = useRef<Edge[]>(edges);
+  const selectedRef = useRef<string[]>([]);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveChainRef = useRef<Promise<void>>(Promise.resolve());
+  const sessionGenRef = useRef(0);
+  const mediaGenRef = useRef(0);
+  const editVersionRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const savingRef = useRef(false);
+  const dirtyRef = useRef(false);
+  const mediaSessionsRef = useRef<Record<string, PreviewSession>>({});
+  const inflightMediaRef = useRef<Set<string>>(new Set());
+
+  nodesRef.current = nodes;
+  edgesRef.current = edges;
+
+  // Revoke unneeded media preview tokens; incrementing mediaGenRef automatically revokes in-flight create_preview_session responses.
+  const revokeAllMedia = useCallback(() => {
+    mediaGenRef.current++;
+    const entries = Object.values(mediaSessionsRef.current);
+    mediaSessionsRef.current = {};
+    inflightMediaRef.current.clear();
+    setMediaSessions({});
+    for (const s of entries) {
+      void invoke("revoke_preview_session", { token: s.token }).catch(() => {});
+    }
+  }, []);
+
+  // Request tokenized local preview URLs on demand for each image/video node on the canvas
+  useEffect(() => {
+    const gen = mediaGenRef.current;
+    const needed = new Set<string>();
+    for (const n of nodes) {
+      if ((n.type === "image" || n.type === "video") && typeof n.data.data.path === "string") {
+        const p = n.data.data.path.trim();
+        if (p.startsWith("/")) needed.add(p);
+      }
+    }
+    for (const filePath of needed) {
+      const key = `${tab.target}::${filePath}`;
+      if (mediaSessionsRef.current[key] || inflightMediaRef.current.has(key)) continue;
+      inflightMediaRef.current.add(key);
+      invoke<PreviewSession>("create_preview_session", {
+        distro: tab.target,
+        workspace_root: projectRoot,
+        file: filePath,
+        root_override: parent(filePath),
+      })
+        .then((session) => {
+          inflightMediaRef.current.delete(key);
+          // Immediately revoke sessions that finish after switching projects or unmounting so tokens never leak and setState never fires post-unmount.
+          if (gen !== mediaGenRef.current) {
+            void invoke("revoke_preview_session", { token: session.token }).catch(() => {});
+            return;
+          }
+          mediaSessionsRef.current = { ...mediaSessionsRef.current, [key]: session };
+          setMediaSessions({ ...mediaSessionsRef.current });
+        })
+        .catch(() => {
+          inflightMediaRef.current.delete(key);
+        });
+    }
+  }, [nodes, tab.target, projectRoot]);
+
+  const resolveMediaUrl = useCallback(
+    (path: string, rev?: string) => {
+      const key = `${tab.target}::${path.trim()}`;
+      const session = mediaSessions[key];
+      if (!session) return undefined;
+      return rev ? `${session.url}?v=${encodeURIComponent(rev)}` : session.url;
+    },
+    [mediaSessions, tab.target],
+  );
+
+  const applyDocumentToView = useCallback(
+    (doc: CanvasDocument) => {
+      const prevCount = nodesRef.current.length;
+      docRef.current = doc;
+      selectedRef.current = doc.ui.selected_node_ids;
+      setNodes(docToFlowNodes(doc));
+      setEdges(docToFlowEdges(doc));
+      if (prevCount === 0 && doc.nodes.length > 0) {
+        requestAnimationFrame(() => {
+          void rf.fitView({ padding: 0.18, duration: 220 });
+        });
+      }
+    },
+    [rf],
+  );
+
+  const loadFromDisk = useCallback(
+    async (force = false) => {
+      if (!store.online) return;
+      if ((dirtyRef.current || savingRef.current) && !force) return;
+      const gen = sessionGenRef.current;
+      const seq = ++loadSeqRef.current;
+      try {
+        const loaded = await store.readCanvasFile(canvasPath, tab.target);
+        // Re-check after async read returns so project switches, concurrent edits, or stale responses never overwrite current state.
+        if (gen !== sessionGenRef.current || seq !== loadSeqRef.current) return;
+        if ((dirtyRef.current || savingRef.current) && !force) return;
+        if (loaded === null) {
+          const empty = emptyCanvasDocument();
+          baseDocRef.current = empty;
+          diskStampRef.current = null;
+          applyDocumentToView(empty);
+          setError("");
+          return;
+        }
+        const { content, stamp } = loaded;
+        const curStamp = diskStampRef.current;
+        if (
+          !force &&
+          curStamp &&
+          curStamp.size === stamp.size &&
+          curStamp.mtime_ns === stamp.mtime_ns
+        ) {
+          setLoading(false);
+          return;
+        }
+        const trimmed = content.trim();
+        const parsed = trimmed ? normalizeCanvasDocument(JSON.parse(trimmed)) : emptyCanvasDocument();
+        baseDocRef.current = parsed;
+        diskStampRef.current = stamp;
+        applyDocumentToView(parsed);
+        setError("");
+      } catch (e) {
+        if (gen === sessionGenRef.current && seq === loadSeqRef.current) {
+          setError(e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (gen === sessionGenRef.current && seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [store, canvasPath, tab.target, applyDocumentToView],
+  );
+
+  // Persist a snapshot bound to a specific (path, target, expectedGen); if the project switched, finish writing the old snapshot cleanly without polluting the new project's state.
+  const enqueueSnapshotSave = useCallback(
+    (snapshot: {
+      path: string;
+      target: string;
+      expectedGen: number;
+      capturedEditVersion: number;
+      baseDoc: CanvasDocument;
+      localDoc: CanvasDocument;
+      stamp: Stamp | null;
+    }) => {
+      const run = async () => {
+        const isCurrent = () => sessionGenRef.current === snapshot.expectedGen;
+        if (isCurrent()) savingRef.current = true;
+        let baseDoc = snapshot.baseDoc;
+        let localDoc = snapshot.localDoc;
+        let stamp = snapshot.stamp;
+        try {
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const serialized = JSON.stringify(localDoc, null, 2) + "\n";
+            const res = await store.writeCanvasFile(snapshot.path, serialized, stamp, snapshot.target);
+            if (res.ok) {
+              if (isCurrent()) {
+                baseDocRef.current = localDoc;
+                docRef.current = localDoc;
+                diskStampRef.current = res.stamp;
+                // Clear dirtyRef only after confirmed write with no newer local edits so switching projects after failure never silently drops data.
+                if (editVersionRef.current === snapshot.capturedEditVersion) {
+                  dirtyRef.current = false;
+                }
+                setError("");
+              }
+              return;
+            }
+            // Concurrent external write detected: read latest graph at the same target path and perform a 3-way merge.
+            const remoteLoaded = await store.readCanvasFile(snapshot.path, snapshot.target);
+            const remoteDoc = remoteLoaded?.content.trim()
+              ? normalizeCanvasDocument(JSON.parse(remoteLoaded.content))
+              : emptyCanvasDocument();
+            const currentLocal = isCurrent()
+              ? flowToDoc(baseDoc, nodesRef.current, edgesRef.current, selectedRef.current)
+              : localDoc;
+            const merged = mergeCanvasDocuments(baseDoc, currentLocal, remoteDoc);
+            baseDoc = remoteDoc;
+            stamp = remoteLoaded?.stamp ?? null;
+            localDoc = merged;
+            if (isCurrent()) {
+              baseDocRef.current = remoteDoc;
+              diskStampRef.current = stamp;
+              applyDocumentToView(merged);
+            }
+          }
+          if (isCurrent()) {
+            dirtyRef.current = true;
+            setError(store.t.canvasSaveConflicts);
+          }
+        } catch (e) {
+          if (isCurrent()) {
+            dirtyRef.current = true;
+            setError(store.t.canvasSaveFailed(e instanceof Error ? e.message : String(e)));
+          }
+        } finally {
+          if (isCurrent()) savingRef.current = false;
+        }
+      };
+      saveChainRef.current = saveChainRef.current.then(run, run);
+      return saveChainRef.current;
+    },
+    [store, applyDocumentToView],
+  );
+
+  // On canvas path switch or unmount: cancel debounce timer, flush any pending snapshot bound to the old path, then advance generation and revoke preview tokens.
+  useEffect(() => {
+    const gen = ++sessionGenRef.current;
+    const boundPath = canvasPath;
+    const boundTarget = tab.target;
+    baseDocRef.current = emptyCanvasDocument();
+    docRef.current = emptyCanvasDocument();
+    diskStampRef.current = null;
+    dirtyRef.current = false;
+    setNodes([]);
+    setEdges([]);
+    setLoading(true);
+    void loadFromDisk(true);
+
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (dirtyRef.current && store.online) {
+        const departingLocal = flowToDoc(
+          baseDocRef.current,
+          nodesRef.current,
+          edgesRef.current,
+          selectedRef.current,
+        );
+        const departingBase = baseDocRef.current;
+        const departingStamp = diskStampRef.current;
+        const capturedEditVersion = editVersionRef.current;
+        dirtyRef.current = false;
+        void enqueueSnapshotSave({
+          path: boundPath,
+          target: boundTarget,
+          expectedGen: gen,
+          capturedEditVersion,
+          baseDoc: departingBase,
+          localDoc: departingLocal,
+          stamp: departingStamp,
+        });
+      }
+      sessionGenRef.current++;
+      loadSeqRef.current++;
+      revokeAllMedia();
+    };
+  }, [canvasPath, tab.target, store, loadFromDisk, enqueueSnapshotSave, revokeAllMedia]);
+
+  // React to FsChanged or external refresh
+  useEffect(() => {
+    if (canvas.nonce > 1) {
+      void loadFromDisk(false);
+    }
+  }, [canvas.nonce, loadFromDisk]);
+
+  // WSL2 /mnt/* (9p/drvfs) does not reliably trigger Linux inotify on external MCP renames;
+  // when the canvas is visible and in the foreground, run a lightweight stat_path probe every 1.5s and hot-reload on mtime/size change.
+  useEffect(() => {
+    const gen = sessionGenRef.current;
+    const timer = setInterval(() => {
+      if (!store.online || document.hidden || dirtyRef.current || savingRef.current) return;
+      if (store.active !== tab || !store.inspectorOpen) return;
+      void store
+        .statCanvasFile(canvasPath, tab.target)
+        .then((stamp) => {
+          if (gen !== sessionGenRef.current || dirtyRef.current || savingRef.current) return;
+          const prev = diskStampRef.current;
+          const changed =
+            (prev === null && stamp !== null) ||
+            (prev !== null && stamp === null) ||
+            (prev !== null &&
+              stamp !== null &&
+              (prev.size !== stamp.size || prev.mtime_ns !== stamp.mtime_ns));
+          if (changed) void loadFromDisk(false);
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [store, tab, canvasPath, loadFromDisk]);
+
+  const flushSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (!store.online) return;
+    const expectedGen = sessionGenRef.current;
+    const capturedEditVersion = editVersionRef.current;
+    const localDoc = flowToDoc(
+      baseDocRef.current,
+      nodesRef.current,
+      edgesRef.current,
+      selectedRef.current,
+    );
+    await enqueueSnapshotSave({
+      path: canvasPath,
+      target: tab.target,
+      expectedGen,
+      capturedEditVersion,
+      baseDoc: baseDocRef.current,
+      localDoc,
+      stamp: diskStampRef.current,
+    });
+  }, [store, canvasPath, tab.target, enqueueSnapshotSave]);
+
+  const scheduleSave = useCallback(() => {
+    editVersionRef.current++;
+    dirtyRef.current = true;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      void flushSave();
+    }, 360);
+  }, [flushSave]);
+
+  const onNodesChange = useCallback(
+    (changes: NodeChangeset<FlowNode>) => {
+      setNodes((nds) => changes.applyTo(nds));
+      // Skip measurement events and intermediate drag frames to avoid excessive disk writes on /mnt/*.
+      const meaningful = changes
+        .toArray()
+        .some((c) => c.type !== "dimensions" && !(c.type === "position" && c.dragging));
+      if (meaningful) scheduleSave();
+    },
+    [scheduleSave],
+  );
+
+  const onEdgesChange = useCallback(
+    (changes: EdgeChangeset<Edge>) => {
+      setEdges((eds) => changes.applyTo(eds));
+      scheduleSave();
+    },
+    [scheduleSave],
+  );
+
+  const onConnect = useCallback(
+    (connection: Connection) => {
+      setEdges((eds) =>
+        addEdge(
+          {
+            ...connection,
+            id: `e-${connection.source}-${connection.sourceHandle ?? "out"}-${connection.target}-${connection.targetHandle ?? "in"}`,
+          },
+          eds,
+        ),
+      );
+      scheduleSave();
+    },
+    [scheduleSave],
+  );
+
+  const onSelectionChange = useCallback(
+    (params: OnSelectionChangeParams) => {
+      const ids = params.nodes.map((n) => n.id);
+      const prev = selectedRef.current;
+      if (ids.length === prev.length && ids.every((x, i) => x === prev[i])) return;
+      selectedRef.current = ids;
+      scheduleSave();
+    },
+    [scheduleSave],
+  );
+
+  const updateNode = useCallback(
+    (
+      id: string,
+      patch: { title?: string; data?: Partial<CanvasNodeData>; status?: CanvasNodeStatus; error?: string | null },
+    ) => {
+      setNodes((nds) =>
+        nds.map((n) =>
+          n.id !== id
+            ? n
+            : {
+                ...n,
+                data: {
+                  ...n.data,
+                  ...(patch.title !== undefined ? { title: patch.title } : {}),
+                  ...(patch.status !== undefined ? { status: patch.status } : {}),
+                  ...(patch.error !== undefined ? { error: patch.error } : {}),
+                  ...(patch.data ? { data: { ...n.data.data, ...patch.data } } : {}),
+                  updated_at: nowIso(),
+                },
+              },
+        ),
+      );
+      scheduleSave();
+    },
+    [scheduleSave],
+  );
+
+  const deleteNode = useCallback(
+    (id: string) => {
+      setNodes((nds) => nds.filter((n) => n.id !== id));
+      setEdges((eds) => eds.filter((e) => e.source !== id && e.target !== id));
+      selectedRef.current = selectedRef.current.filter((x) => x !== id);
+      scheduleSave();
+    },
+    [scheduleSave],
+  );
+
+  const addNode = useCallback(
+    (type: CanvasNodeType, initialData?: Partial<CanvasNodeData>, pos?: { x: number; y: number }, title?: string) => {
+      const curDoc = flowToDoc(docRef.current, nodesRef.current, edgesRef.current, selectedRef.current);
+      const position = pos ?? autoPositionNode(curDoc.nodes, type);
+      const data = { ...defaultNodeData(type), ...(initialData ?? {}) };
+      const id = newNodeId(type);
+      const node: FlowNode = {
+        id,
+        type,
+        position,
+        data: {
+          nodeType: type,
+          title: title ?? store.t.canvasNodeTitles[type],
+          data,
+          status: (type === "image" || type === "video") && data.path ? "done" : "idle",
+          error: null,
+          updated_at: nowIso(),
+        },
+      };
+      setNodes((nds) => [...nds, node]);
+      scheduleSave();
+    },
+    [scheduleSave, store],
+  );
+
+  const runLayout = useCallback(() => {
+    const cur = flowToDoc(docRef.current, nodesRef.current, edgesRef.current, selectedRef.current);
+    const laid = layoutCanvasGraph(cur);
+    docRef.current = laid;
+    setNodes(docToFlowNodes(laid));
+    setEdges(docToFlowEdges(laid));
+    scheduleSave();
+    requestAnimationFrame(() => {
+      void rf.fitView({ padding: 0.18, duration: 220 });
+    });
+  }, [rf, scheduleSave]);
+
+  const runNode = useCallback(
+    async (nodeId: string) => {
+      if (dirtyRef.current) await flushSave();
+      else await saveChainRef.current;
+      const gen = sessionGenRef.current;
+      setRunningIds((prev) => new Set(prev).add(nodeId));
+      // Update only local running state without scheduling a disk write to avoid racing the backend runner on canvas.json.
+      setNodes((nds) =>
+        nds.map((n) =>
+          n.id !== nodeId ? n : { ...n, data: { ...n.data, status: "running", error: null } },
+        ),
+      );
+      let runError: string | null = null;
+      try {
+        await store.runCanvasNode(nodeId, projectRoot);
+      } catch (e) {
+        runError = runnerErrorMessage(e, store.t.nodeExecutionFailed);
+      } finally {
+        setRunningIds((prev) => {
+          const next = new Set(prev);
+          next.delete(nodeId);
+          return next;
+        });
+      }
+      if (gen !== sessionGenRef.current) return;
+      // Incrementally sync after execution: CAS 3-way merge if dirty, otherwise hot-reload if disk changed, never clobbering local edits.
+      if (dirtyRef.current) await flushSave();
+      else await loadFromDisk(false);
+      if (gen !== sessionGenRef.current || !runError) return;
+      // When the runner fails before writing to disk (missing prompt, binary not found, etc.), backfill the error after sync so the user sees it.
+      const msg = runError;
+      setNodes((nds) =>
+        nds.map((n) =>
+          n.id !== nodeId ? n : { ...n, data: { ...n.data, status: "error", error: msg } },
+        ),
+      );
+    },
+    [flushSave, store, projectRoot, loadFromDisk],
+  );
+
+  const locateFile = useCallback(
+    (filePath: string) => {
+      store.run(store.locateFileInTree(filePath));
+    },
+    [store],
+  );
+
+  const revealFile = useCallback(
+    (filePath: string) => {
+      store.run(store.reveal(filePath));
+    },
+    [store],
+  );
+
+  const onDragOver = useCallback((e: DragEvent) => {
+    if (e.dataTransfer.types.includes("application/x-lightty-path")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+    }
+  }, []);
+
+  const onDrop = useCallback(
+    (e: DragEvent) => {
+      const droppedPath = e.dataTransfer.getData("application/x-lightty-path");
+      if (!droppedPath) return;
+      e.preventDefault();
+      const pos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+      if (isVideoPath(droppedPath)) {
+        addNode("video", { path: droppedPath }, pos, basename(droppedPath));
+      } else if (isImagePath(droppedPath)) {
+        addNode("image", { path: droppedPath }, pos, basename(droppedPath));
+      } else {
+        addNode("prompt", { text: droppedPath }, pos, basename(droppedPath));
+      }
+    },
+    [rf, addNode],
+  );
+
+  const mcpSnippet = useMemo(
+    () =>
+      JSON.stringify(
+        {
+          mcpServers: {
+            "lightty-canvas": {
+              command: "lightty-canvas-mcp",
+              args: [],
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    [],
+  );
+
+  const actions = useMemo<CanvasActions>(
+    () => ({
+      store,
+      lang: store.lang,
+      isRemote: !!store.space.remote,
+      runningIds,
+      resolveMediaUrl,
+      updateNode,
+      deleteNode,
+      runNode,
+      locateFile,
+      revealFile,
+      openLightbox: (path, url) => setLightbox({ path, url }),
+    }),
+    [store, store.lang, runningIds, resolveMediaUrl, updateNode, deleteNode, runNode, locateFile, revealFile],
+  );
+  const { t } = store;
+
+  return (
+    <CanvasCtx.Provider value={actions}>
+      <section className="canvas-pane" aria-label={t.projectInfiniteCanvas}>
+        <div className="canvas-bar">
+          <div className="canvas-bar-group">
+            <button title={t.addPromptNode} onClick={() => addNode("prompt")}>
+              <Type />
+              {t.canvasNodeTitles.prompt}
+            </button>
+            <button title={t.addImageNode} onClick={() => addNode("image")}>
+              <ImageIcon />
+              {t.canvasNodeTitles.image}
+            </button>
+            <button title={t.addVideoNode} onClick={() => addNode("video")}>
+              <Film />
+              {t.canvasNodeTitles.video}
+            </button>
+            <button title={t.addGeneratorNode} onClick={() => addNode("generator")}>
+              <Sparkles />
+              {t.canvasNodeTitles.generator}
+            </button>
+          </div>
+          <span className="canvas-bar-sep" />
+          <button title={t.autoLayoutTitle} onClick={runLayout} disabled={!nodes.length}>
+            <LayoutGrid />
+            {t.layout}
+          </button>
+          <button
+            title={t.locateCanvasFileTitle(canvasPath)}
+            onClick={() => locateFile(canvasPath)}
+          >
+            <LocateFixed />
+            {t.locateFile}
+          </button>
+          <button title={t.reloadCanvasTitle} onClick={() => void loadFromDisk(true)}>
+            <RefreshCw />
+          </button>
+          <span className="canvas-bar-spacer" />
+          <span className="canvas-meta" title={canvasPath}>
+            {basename(projectRoot)}/.lightty/canvas.json
+          </span>
+          <button
+            title={t.mcpSetupTooltip}
+            onClick={() => setShowMcpHelp((v) => !v)}
+          >
+            <Plug />
+            MCP
+          </button>
+        </div>
+
+        {error && <div className="notice">{error}</div>}
+
+        {showMcpHelp && (
+          <div className="cv-popover">
+            <div className="cv-popover-head">
+              <strong>{t.mcpConnectTitle}</strong>
+              <button className="cv-icon-btn" onClick={() => setShowMcpHelp(false)}>
+                <X />
+              </button>
+            </div>
+            <p>
+              {t.mcpDescBefore}
+              <code>~/.local/bin/lightty-canvas-mcp</code>
+              {t.mcpDescAfter}
+            </p>
+            <pre>{mcpSnippet}</pre>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 6 }}>
+              <button
+                className="cv-run-btn"
+                style={{ width: "auto", padding: "0 12px" }}
+                onClick={() => {
+                  void navigator.clipboard.writeText(mcpSnippet).catch(() => {});
+                  setCopiedMcp(true);
+                  setTimeout(() => setCopiedMcp(false), 1500);
+                }}
+              >
+                {copiedMcp ? <Check /> : <Copy />}
+                {copiedMcp ? t.configCopied : t.copyMcpConfig}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="canvas-stage" onDragOver={onDragOver} onDrop={onDrop}>
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={NODE_TYPES_MAP}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={onConnect}
+            onSelectionChange={onSelectionChange}
+            className={store.dark ? "dark" : "light"}
+            fitView
+            deleteKeyCode={["Delete", "Backspace"]}
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background gap={20} size={1} />
+            <Controls showInteractive={false} />
+            <MiniMap pannable zoomable />
+          </ReactFlow>
+
+          {!loading && nodes.length === 0 && (
+            <div className="cv-empty-hint">
+              <div className="cv-empty-card">
+                <strong>{t.canvasEmptyTitle}</strong>
+                <p>
+                  {t.canvasEmptyBefore}
+                  <code>lightty-canvas</code>
+                  {t.canvasEmptyAfter}
+                </p>
+                <div className="cv-empty-actions">
+                  <button onClick={() => addNode("prompt")}>
+                    <Type />
+                    {t.newPrompt}
+                  </button>
+                  <button onClick={() => addNode("generator")}>
+                    <Sparkles />
+                    {t.newGenerator}
+                  </button>
+                  <button onClick={() => setShowMcpHelp(true)}>
+                    <Plug />
+                    {t.mcpSetup}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {lightbox && (
+          <div className="cv-lightbox" onClick={() => setLightbox(null)}>
+            <img src={lightbox.url} alt={basename(lightbox.path)} onClick={(e) => e.stopPropagation()} />
+            <div className="cv-lightbox-bar" onClick={(e) => e.stopPropagation()}>
+              <span className="canvas-meta" style={{ maxWidth: 360 }} title={lightbox.path}>
+                {lightbox.path}
+              </span>
+              <button
+                onClick={() => {
+                  locateFile(lightbox.path);
+                  setLightbox(null);
+                }}
+              >
+                <LocateFixed />
+                {t.locateInTree}
+              </button>
+              {!store.space.remote && (
+                <button onClick={() => revealFile(lightbox.path)}>
+                  <FolderOpen />
+                  {t.showInExplorer}
+                </button>
+              )}
+              <button onClick={() => setLightbox(null)}>
+                <X />
+                {t.close}
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+    </CanvasCtx.Provider>
+  );
+}
+
+export default function CanvasWorkspace({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
+  return (
+    <ReactFlowProvider>
+      <CanvasInner store={store} tab={tab} />
+    </ReactFlowProvider>
+  );
+}

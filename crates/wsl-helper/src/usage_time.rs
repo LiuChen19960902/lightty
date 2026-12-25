@@ -6,7 +6,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 容忍 Go 端序列化出的 `null` 数组或映射，统一还原为默认值。
+/// Tolerates JSON `null` arrays or maps from legacy stores by restoring default values.
 pub fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     T: Default + Deserialize<'de>,
@@ -37,7 +37,8 @@ pub fn home_dir_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/root"))
 }
 
-/// 返回用量归档目录；默认存放在 `$HOME/.local/state/lightty/usage`，可用环境变量覆盖。
+/// Returns the local usage archive directory; defaults to `$HOME/.local/state/lightty/usage`
+/// and can be overridden with `LIGHTTY_USAGE_DIR`.
 pub fn default_usage_dir() -> PathBuf {
     if let Some(custom) = std::env::var_os("LIGHTTY_USAGE_DIR")
         && !custom.is_empty()
@@ -47,13 +48,13 @@ pub fn default_usage_dir() -> PathBuf {
     home_dir_path().join(".local/state/lightty/usage")
 }
 
-/// 读取本地 JSON 归档文件。
+/// Reads a local JSON archive file.
 pub fn load_json<T: DeserializeOwned>(primary: &Path) -> Option<T> {
     let raw = fs::read(primary).ok()?;
     serde_json::from_slice::<T>(&raw).ok()
 }
 
-/// 以 0600 权限原子写入 JSON 归档文件。
+/// Atomically writes a JSON archive file with `0600` permissions.
 pub fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -78,7 +79,7 @@ pub fn save_json_atomic<T: Serialize>(path: &Path, value: &T) -> io::Result<()> 
     Ok(())
 }
 
-/// 将公历日期转换为自 1970-01-01 起的 UTC 天数（Howard Hinnant 算法）。
+/// Converts a proleptic Gregorian civil date to UTC days since 1970-01-01 (Howard Hinnant algorithm).
 fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
@@ -135,7 +136,7 @@ fn parse_ymd_hms(date: &[u8], time: &[u8]) -> Option<i64> {
     Some(days * 86_400 + i64::from(hour) * 3_600 + i64::from(min) * 60 + i64::from(sec))
 }
 
-/// 解析 RFC3339 / RFC3339Nano 时间戳到 UTC Unix 秒。
+/// Parses an RFC3339 / RFC3339Nano timestamp into UTC Unix seconds.
 pub fn parse_rfc3339_unix(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() < 20 || !matches!(b[10], b'T' | b't' | b' ') {
@@ -172,7 +173,23 @@ pub fn parse_rfc3339_unix(s: &str) -> Option<i64> {
     Some(base - tz_offset_secs)
 }
 
-/// 按安全 UTF-8 字符边界截断字符串（最多保留 `max_bytes` 字节）。
+/// Parses a sing-box log timestamp prefix (`-0700 2026-01-02 15:04:05`) into UTC Unix seconds.
+pub fn parse_singbox_ts_unix(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 25 || !matches!(b[0], b'+' | b'-') || b[5] != b' ' || b[16] != b' ' {
+        return None;
+    }
+    let hh = i64::from(parse_u32_digits(&b[1..3])?);
+    let mm = i64::from(parse_u32_digits(&b[3..5])?);
+    if hh > 23 || mm > 59 {
+        return None;
+    }
+    let tz_offset_secs = (hh * 3_600 + mm * 60) * if b[0] == b'+' { 1 } else { -1 };
+    let base = parse_ymd_hms(&b[6..16], &b[17..25])?;
+    Some(base - tz_offset_secs)
+}
+
+/// Finds the largest valid UTF-8 character boundary at or below `max_bytes`.
 pub fn floor_char_boundary(s: &str, max_bytes: usize) -> usize {
     if max_bytes >= s.len() {
         return s.len();
@@ -189,7 +206,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rfc3339_timestamps_match_utc_epoch() {
+    fn rfc3339_and_singbox_timestamps_match_utc_epoch() {
         assert_eq!(parse_rfc3339_unix("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(
             parse_rfc3339_unix("2026-12-01T00:00:00Z"),
@@ -204,11 +221,19 @@ mod tests {
             Some(1_709_235_045)
         );
         assert_eq!(parse_rfc3339_unix("2025-02-29T00:00:00Z"), None);
+        assert_eq!(
+            parse_singbox_ts_unix("-0700 2026-12-01 00:00:00"),
+            Some(1_796_083_200 + 7 * 3600)
+        );
+        assert_eq!(
+            parse_singbox_ts_unix("+0800 2026-12-01 08:00:00"),
+            Some(1_796_083_200)
+        );
     }
 
     #[test]
     fn char_boundary_truncation_never_splits_utf8() {
-        let text = "中文abc";
+        let text = "\u{20AC}\u{20AC}abc";
         assert_eq!(floor_char_boundary(text, 4), 3);
         assert_eq!(floor_char_boundary(text, 6), 6);
         assert_eq!(floor_char_boundary(text, 100), text.len());

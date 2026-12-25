@@ -17,20 +17,20 @@ pub enum ClipboardContent {
     Empty,
 }
 
-/// 将 Windows CF_DIB 内存块补全 14 字节 BITMAPFILEHEADER 形成标准 BMP 文件。
+/// Prepend a 14-byte BITMAPFILEHEADER to a Windows CF_DIB block to form a standard BMP file.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn dib_to_bmp(dib: &[u8]) -> io::Result<Vec<u8>> {
     if dib.len() < 40 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "剪贴板位图头不完整",
+            "Incomplete clipboard bitmap header",
         ));
     }
     let header_size = u32::from_le_bytes(dib[0..4].try_into().unwrap()) as usize;
     if header_size < 40 || header_size > dib.len() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "剪贴板位图头长度无效",
+            "Invalid clipboard bitmap header length",
         ));
     }
     let bit_count = u16::from_le_bytes(dib[14..16].try_into().unwrap());
@@ -48,14 +48,14 @@ pub fn dib_to_bmp(dib: &[u8]) -> io::Result<Vec<u8>> {
     let pixel_offset = 14usize
         .checked_add(header_size)
         .and_then(|v| v.checked_add(extra))
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "位图偏移溢出"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Bitmap offset overflow"))?;
     let total_size = 14usize
         .checked_add(dib.len())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "位图尺寸溢出"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Bitmap size overflow"))?;
     if pixel_offset > total_size || total_size > MAX_STAGED_IMAGE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "位图偏移无效或超过大小上限",
+            "Invalid bitmap offset or size exceeds limit",
         ));
     }
     let mut out = Vec::with_capacity(total_size);
@@ -67,7 +67,7 @@ pub fn dib_to_bmp(dib: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// 将 Windows 路径（盘符或 `\\wsl.localhost\<distro>\...`）映射为 WSL POSIX 路径。
+/// Map a Windows path (drive letter or `\\wsl.localhost\<distro>\...`) to a WSL POSIX path.
 pub fn windows_path_to_wsl(raw: &str, distro: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
@@ -109,7 +109,7 @@ pub fn windows_path_to_wsl(raw: &str, distro: &str) -> Option<String> {
     None
 }
 
-/// 格式化路径列表，便于终端与 herdr 识别拖放文件或图片路径。
+/// Format a list of paths for pasting dropped files or images into terminals and herdr.
 pub fn format_terminal_paths(paths: &[String]) -> String {
     paths
         .iter()
@@ -235,7 +235,7 @@ mod platform {
         if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "剪贴板文本超过 2 MiB 上限",
+                "Clipboard text exceeds 2 MiB limit",
             ));
         }
         let _guard = ClipboardGuard::open()?;
@@ -344,7 +344,7 @@ mod platform {
         if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "剪贴板文本超过 2 MiB 上限",
+                "Clipboard text exceeds 2 MiB limit",
             ));
         }
         Err(io::ErrorKind::Unsupported.into())

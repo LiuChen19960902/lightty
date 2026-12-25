@@ -1,0 +1,14 @@
+#!/usr/bin/env sh
+set -eu
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+CACHE_BIN="${CARGO_TARGET_DIR:-$HOME/.cache/lightty-target}/x86_64-unknown-linux-musl/release/lightty-canvas-mcp"
+
+if [ -x "$REPO_ROOT/dist-linux/lightty-canvas-mcp" ]; then
+  exec "$REPO_ROOT/dist-linux/lightty-canvas-mcp" "$@"
+fi
+if [ -x "$CACHE_BIN" ]; then
+  exec "$CACHE_BIN" "$@"
+fi
+echo "Static Rust binary lightty-canvas-mcp not found. Build it first: cargo build -p canvas-mcp --release --target x86_64-unknown-linux-musl" >&2
+exit 127
