@@ -11,6 +11,7 @@ import type {
   GitChangeItem,
   HelperFailure,
   HerdrFocusChanged,
+  HerdrRailInstallInput,
   LineEnding,
   Operations,
   PreviewKind,
@@ -315,6 +316,7 @@ export class WorkspaceStore {
   terminalFocus = 0;
   projectDialog = false;
   remoteDialog = false;
+  herdrRailDialog = false;
   usageOpen = false;
   usageLoading = false;
   usageError = "";
@@ -697,6 +699,7 @@ export class WorkspaceStore {
     this.watchKeys.clear();
     this.herdrFocus.clear();
     this.remoteDialog = false;
+    this.herdrRailDialog = false;
     this.remotes.clear();
     this.changed();
     try {
@@ -778,6 +781,30 @@ export class WorkspaceStore {
   }
   listSshHosts() {
     return this.request("list_ssh_hosts", {}, this.ready!.distro);
+  }
+  getHerdrRailStatus(target = this.space.target) {
+    return this.request("get_herdr_rail_status", {}, target);
+  }
+  installHerdrRail(input: HerdrRailInstallInput, target = this.space.target) {
+    const payload: {
+      install_herdr: boolean;
+      configure_keybindings: boolean;
+      base_url?: string;
+      api_key?: string;
+      model?: string;
+      fallbacks?: string;
+    } = {
+      install_herdr: input.installHerdr,
+      configure_keybindings: input.configureKeybindings,
+    };
+    const baseUrl = input.baseUrl?.trim();
+    if (baseUrl) payload.base_url = baseUrl;
+    const apiKey = input.apiKey?.trim();
+    if (apiKey) payload.api_key = apiKey;
+    const model = input.model?.trim();
+    if (model) payload.model = model;
+    if (input.fallbacks !== undefined) payload.fallbacks = input.fallbacks.trim();
+    return this.request("install_herdr_rail", payload, target);
   }
   onDisconnected(target: string, reason = this.t.sshDisconnected) {
     if (!this.remotes.has(target)) return;

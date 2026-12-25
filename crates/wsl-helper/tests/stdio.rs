@@ -1359,3 +1359,325 @@ fn usage_rpc_isolated_roundtrip_and_large_attachment() {
     assert!(usage_dir.join("root-token-store.json").is_file());
     h.close();
 }
+
+fn build_isolated_rail_bin(bin_dir: &Path, omit: &[&str]) {
+    fs::create_dir_all(bin_dir).unwrap();
+    for cmd in [
+        "sh", "bash", "env", "python3", "curl", "jq", "perl", "mkdir", "cp", "chmod", "mv", "rm",
+        "touch", "cat",
+    ] {
+        if omit.contains(&cmd) {
+            continue;
+        }
+        let out = Command::new("sh")
+            .args(["-c", &format!("command -v {cmd}")])
+            .output()
+            .unwrap();
+        if out.status.success() {
+            let target = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !target.is_empty() {
+                symlink(target, bin_dir.join(cmd)).unwrap();
+            }
+        }
+    }
+}
+
+fn write_fake_herdr_cli(path: &Path) {
+    let script = r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+log_file = Path(os.environ["FAKE_HERDR_LOG"])
+state_file = Path(os.environ["FAKE_HERDR_STATE"])
+args = sys.argv[1:]
+with log_file.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\n")
+
+state = json.loads(state_file.read_text()) if state_file.exists() else {"plugins": {}}
+def save():
+    state_file.write_text(json.dumps(state))
+
+if args == ["--version"]:
+    print("herdr 0.9.5")
+    sys.exit(0)
+if args[:2] == ["plugin", "list"]:
+    plugins = state["plugins"]
+    print(f"{len(plugins)} plugins installed:")
+    for pid, meta in plugins.items():
+        print(f"- {pid} (rail) enabled [{meta['source']}]")
+    sys.exit(0)
+if args[:2] == ["plugin", "link"]:
+    state["plugins"]["finecat.rail"] = {"source": f"local:{args[2]}"}
+    save()
+    sys.exit(0)
+if args[:2] == ["plugin", "unlink"]:
+    state["plugins"].pop(args[2], None)
+    save()
+    sys.exit(0)
+if args[:2] == ["plugin", "uninstall"]:
+    state["plugins"].pop(args[2], None)
+    save()
+    sys.exit(0)
+if args[:2] == ["server", "reload-config"]:
+    sys.exit(0)
+sys.exit(2)
+"#;
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn herdr_rail_status_and_install_deploy_embedded_plugin_and_protect_api_key() {
+    let dir = temp();
+    let fake_home = dir.path().join("home");
+    let xdg_cfg = dir.path().join("xdg-config");
+    let xdg_data = dir.path().join("xdg-data");
+    let bin_dir = dir.path().join("bin");
+    let fake_herdr_src = dir.path().join("fake-herdr-src");
+    let herdr_log = dir.path().join("herdr.log");
+    let herdr_state = dir.path().join("herdr-state.json");
+    fs::create_dir_all(&fake_home).unwrap();
+    build_isolated_rail_bin(&bin_dir, &[]);
+    write_fake_herdr_cli(&fake_herdr_src);
+
+    let install_cmd = format!(
+        "mkdir -p \"$HOME/.local/bin\" && cp \"{}\" \"$HOME/.local/bin/herdr\" && chmod 755 \"$HOME/.local/bin/herdr\"",
+        fake_herdr_src.display()
+    );
+
+    let mut cmd = Command::new(BIN);
+    cmd.env_remove("HERDR_BIN_PATH")
+        .env_remove("HERDR_CONFIG_PATH")
+        .env_remove("POLYGLOT_LLM_ENV")
+        .env("LIGHTTY_CONFIG_PATH", "/nonexistent/lightty-test/config.json")
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
+        .env("XDG_DATA_HOME", &xdg_data)
+        .env("PATH", &bin_dir)
+        .env("HERDR_INSTALL_CMD", &install_cmd)
+        .env("FAKE_HERDR_LOG", &herdr_log)
+        .env("FAKE_HERDR_STATE", &herdr_state);
+    let mut h = Client::start(cmd);
+
+    let HerdrRailStatus(initial) = h.call(GetHerdrRailStatus) else {
+        panic!("expected HerdrRailStatus");
+    };
+    assert!(initial.missing_deps.is_empty(), "{:?}", initial.missing_deps);
+    assert!(!initial.herdr_installed);
+    assert!(!initial.plugin_installed);
+    assert!(!initial.keybindings_configured);
+    assert!(!initial.env_configured);
+    assert!(!initial.has_api_key);
+
+    let secret_key = "sk-secret-123'quote$var";
+    let resp = h.call(InstallHerdrRail {
+        install_herdr: true,
+        configure_keybindings: true,
+        base_url: Some("https://api.test.local/v1".into()),
+        api_key: Some(secret_key.into()),
+        model: Some("test-model".into()),
+        fallbacks: Some("fb-1,fb-2".into()),
+    });
+    let serialized = serde_json::to_string(&resp).unwrap();
+    assert!(
+        !serialized.contains("sk-secret-123"),
+        "API key must never be echoed back over IPC"
+    );
+    let HerdrRailInstalled(out) = resp else {
+        panic!("expected HerdrRailInstalled, got {resp:?}");
+    };
+    assert!(out.installed_herdr);
+    assert!(out.installed_plugin);
+    assert!(out.updated_keybindings);
+    assert!(out.updated_env);
+    assert!(out.reloaded_herdr);
+    assert!(out.status.herdr_installed);
+    assert_eq!(out.status.herdr_version.as_deref(), Some("herdr 0.9.5"));
+    assert!(out.status.plugin_installed);
+    assert!(out.status.keybindings_configured);
+    assert!(out.status.env_configured);
+    assert!(out.status.has_api_key);
+    assert_eq!(out.status.base_url, "https://api.test.local/v1");
+    assert_eq!(out.status.model, "test-model");
+    assert_eq!(out.status.fallbacks, "fb-1,fb-2");
+
+    // Verify embedded files deployed atomically to standard XDG data dir with executable bits
+    let install_dir = xdg_data.join("herdr-rail");
+    assert!(install_dir.join("herdr-plugin.toml").is_file());
+    assert_eq!(
+        fs::metadata(install_dir.join("bin/rail.py")).unwrap().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(
+        fs::metadata(install_dir.join("bin/polyglot-translate"))
+            .unwrap()
+            .mode()
+            & 0o777,
+        0o755
+    );
+
+    // Verify herdr config.toml keybindings and 0600 .env shell-safe quoting
+    let cfg_text = fs::read_to_string(xdg_cfg.join("herdr/config.toml")).unwrap();
+    assert!(cfg_text.contains("key = \"alt+e\""));
+    assert!(cfg_text.contains("key = \"prefix+e\""));
+    assert_eq!(cfg_text.matches("finecat.rail.toggle").count(), 2);
+
+    let env_file = xdg_cfg.join("polyglot-llm/.env");
+    assert_eq!(fs::metadata(&env_file).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(env_file.parent().unwrap()).unwrap().mode() & 0o777,
+        0o700
+    );
+    let sourced = Command::new("bash")
+        .args([
+            "-c",
+            "set -a; source \"$1\"; printf '%s|%s|%s|%s' \"$TRANSLATE_BASE_URL\" \"$TRANSLATE_API_KEY\" \"$TRANSLATE_MODEL\" \"$TRANSLATE_MODEL_FALLBACKS\"",
+            "_",
+            env_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(sourced.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&sourced.stdout),
+        format!("https://api.test.local/v1|{secret_key}|test-model|fb-1,fb-2")
+    );
+
+    // Re-running with empty api_key preserves existing secret & extra user keys and does not duplicate bindings
+    let mut env_raw = fs::read_to_string(&env_file).unwrap();
+    env_raw.push_str("TRANSLATE_TIMEOUT=90\n");
+    fs::write(&env_file, env_raw).unwrap();
+
+    let HerdrRailInstalled(out2) = h.call(InstallHerdrRail {
+        install_herdr: true,
+        configure_keybindings: true,
+        base_url: Some("https://api.test.local/v1".into()),
+        api_key: None,
+        model: Some("model-v2".into()),
+        fallbacks: Some(String::new()),
+    }) else {
+        panic!("expected HerdrRailInstalled on second run");
+    };
+    assert!(!out2.installed_herdr);
+    assert!(!out2.updated_keybindings);
+    assert!(out2.status.has_api_key);
+    assert_eq!(out2.status.model, "model-v2");
+    assert_eq!(out2.status.fallbacks, "");
+    let cfg_text2 = fs::read_to_string(xdg_cfg.join("herdr/config.toml")).unwrap();
+    assert_eq!(cfg_text2.matches("finecat.rail.toggle").count(), 2);
+    let sourced2 = Command::new("bash")
+        .args([
+            "-c",
+            "set -a; source \"$1\"; printf '%s|%s|%s' \"$TRANSLATE_API_KEY\" \"$TRANSLATE_MODEL\" \"$TRANSLATE_TIMEOUT\"",
+            "_",
+            env_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&sourced2.stdout),
+        format!("{secret_key}|model-v2|90")
+    );
+
+    // Reject newline control characters to prevent .env injection
+    let bad = h.call(InstallHerdrRail {
+        install_herdr: false,
+        configure_keybindings: false,
+        base_url: None,
+        api_key: None,
+        model: Some("bad\nINJECTED=1".into()),
+        fallbacks: None,
+    });
+    assert!(matches!(bad, Error(HelperError::Io { .. })), "{bad:?}");
+
+    h.close();
+}
+
+#[test]
+fn herdr_rail_install_fails_fast_when_dependency_missing() {
+    let dir = temp();
+    let fake_home = dir.path().join("home");
+    let xdg_cfg = dir.path().join("xdg-config");
+    let xdg_data = dir.path().join("xdg-data");
+    let bin_dir = dir.path().join("bin");
+    let marker = dir.path().join("installer-ran");
+    fs::create_dir_all(&fake_home).unwrap();
+    build_isolated_rail_bin(&bin_dir, &["jq"]);
+
+    let mut cmd = Command::new(BIN);
+    cmd.env_remove("HERDR_BIN_PATH")
+        .env_remove("HERDR_CONFIG_PATH")
+        .env_remove("POLYGLOT_LLM_ENV")
+        .env("LIGHTTY_CONFIG_PATH", "/nonexistent/lightty-test/config.json")
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
+        .env("XDG_DATA_HOME", &xdg_data)
+        .env("PATH", &bin_dir)
+        .env("HERDR_INSTALL_CMD", format!("touch \"{}\"", marker.display()));
+    let mut h = Client::start(cmd);
+
+    let HerdrRailStatus(st) = h.call(GetHerdrRailStatus) else {
+        panic!("expected HerdrRailStatus");
+    };
+    assert_eq!(st.missing_deps, vec!["jq".to_string()]);
+
+    let resp = h.call(InstallHerdrRail {
+        install_herdr: true,
+        configure_keybindings: true,
+        base_url: None,
+        api_key: None,
+        model: None,
+        fallbacks: None,
+    });
+    match resp {
+        Error(HelperError::Io { message }) => assert!(message.contains("jq"), "{message}"),
+        other => panic!("expected missing dependency error, got {other:?}"),
+    }
+    assert!(!marker.exists(), "must not run herdr installer when deps missing");
+    h.close();
+}
+
+#[test]
+fn herdr_rail_install_surfaces_pipeline_download_error() {
+    let dir = temp();
+    let fake_home = dir.path().join("home");
+    let xdg_cfg = dir.path().join("xdg-config");
+    let xdg_data = dir.path().join("xdg-data");
+    let bin_dir = dir.path().join("bin");
+    fs::create_dir_all(&fake_home).unwrap();
+    build_isolated_rail_bin(&bin_dir, &[]);
+
+    let mut cmd = Command::new(BIN);
+    cmd.env_remove("HERDR_BIN_PATH")
+        .env_remove("HERDR_CONFIG_PATH")
+        .env_remove("POLYGLOT_LLM_ENV")
+        .env("LIGHTTY_CONFIG_PATH", "/nonexistent/lightty-test/config.json")
+        .env("HOME", &fake_home)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
+        .env("XDG_DATA_HOME", &xdg_data)
+        .env("PATH", &bin_dir)
+        .env(
+            "HERDR_INSTALL_CMD",
+            "sh -c 'echo simulated-curl-error >&2; exit 7' | sh",
+        );
+    let mut h = Client::start(cmd);
+
+    let resp = h.call(InstallHerdrRail {
+        install_herdr: true,
+        configure_keybindings: false,
+        base_url: None,
+        api_key: None,
+        model: None,
+        fallbacks: None,
+    });
+    match resp {
+        Error(HelperError::Io { message }) => {
+            assert!(
+                message.contains("simulated-curl-error"),
+                "expected curl stderr to propagate instead of generic missing-binary error, got: {message}"
+            );
+        }
+        other => panic!("expected installer failure error, got {other:?}"),
+    }
+    h.close();
+}

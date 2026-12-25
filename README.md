@@ -28,6 +28,7 @@ Lightty puts a native Linux terminal front and center, paired with a collapsible
 | **SSH / Mosh (+ `tmux`)** | Optional | Reads WSL `~/.ssh/config` (never touches private keys); uses **Mosh + tmux** when `mosh` is available, or plain **SSH** otherwise |
 | **`herdr`** | Optional | Automatically subscribes to local or remote `$HOME/.config/herdr/herdr.sock` (zero idle polling) so the sidebar follows the focused pane; silently falls back to OSC 7 / manual navigation when absent |
 | **`lightty-canvas-mcp`** | Optional | Standalone static `musl` MCP server (`dist-linux/lightty-canvas-mcp`) for project-level `.lightty/canvas.json` graphs and pluggable image/video providers |
+| **`plugins/herdr-rail`** | Optional | Standalone Herdr split-pane translation plugin (depends only on `herdr`, not Lightty) with one-click installer (`plugins/herdr-rail/install.sh`) and built-in `polyglot-translate` backend (`curl` + `jq` + `perl`) |
 | **Local AI Agent Logs** | Optional | Read-only scanner for `$HOME/.claude` and multi-agent JSONL logs; sing-box egress isolation audit requires the Claude sing-box isolation environment |
 
 ## Key Features
@@ -53,6 +54,17 @@ Lightty puts a native Linux terminal front and center, paired with a collapsible
 - **sing-box Isolation Egress Audit**: Dedicated egress audit view for domain categorization, proxy compliance verification, escape alerts, and `±2 min` tool-call traffic correlation. Depends on the **Claude sing-box isolation environment** (contact `1779596108` for environment setup); without it, local `$HOME/.claude` overview and tool audit still work normally.
 - **Multi-Agent Token Usage & Cache Survival**: Aggregates local JSONL sessions for **Codex**, **Antigravity (`agy`)**, **Pi**, **Qoder**, and **Kimi Code**, preserving each agent's native token accounting and measuring per-model cache cooldown survival.
 - **Bilingual UI & Custom Comparison Timezone**: Switch `EN / 中文` live in the toolbar and toggle between your local timezone and any custom IANA timezone.
+
+### 5. Standalone Herdr Translation Sidebar (`plugins/herdr-rail`)
+- Depends **only on `herdr`** (never coupled to Lightty at runtime). Once installed into `~/.local/share/herdr-rail/`, `~/.config/herdr/config.toml`, and `~/.config/polyglot-llm/.env` (`0600`), it works both inside Lightty and when launching `herdr` directly in any terminal without Lightty.
+- **One-click setup inside Lightty**: Click **Translate / 翻译栏** in the top toolbar to deploy the embedded plugin offline to WSL2 or remote Linux, auto-install `herdr` if missing, configure `Alt+E` / `prefix+E`, and save API settings safely without manual dotfile editing.
+- **Or install directly from any Linux/WSL2 terminal**:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/LiuChen19960902/lightty/main/plugins/herdr-rail/install.sh | bash
+  ```
+  (Or `bash plugins/herdr-rail/install.sh` from a local clone — copies to `~/.local/share/herdr-rail` by default; pass `--dev-link` when developing the plugin.)
+- Draft Chinese prompts in a split pane and append English translations directly to the focused agent pane without auto-sending, while automatically back-translating English AI replies (`Pi`, `Claude Code`, `Codex`, `Antigravity CLI`) and Claude `AskUserQuestion` cards.
+- Ships a built-in `bin/polyglot-translate` backend defaulting English targets to the LA K–12 teacher persona (customizable via `~/.config/polyglot-llm/persona-en.txt`). See [plugins/herdr-rail/README.md](plugins/herdr-rail/README.md).
 
 ## Quick Start
 
@@ -128,6 +140,7 @@ pnpm exec tsc --noEmit
 pnpm test
 cargo test --locked -p protocol -p canvas-mcp -p wsl-helper
 cargo test --locked --manifest-path src-tauri/Cargo.toml
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s plugins/herdr-rail/tests -v
 RUSTFLAGS="-D warnings" cargo xwin check --locked --manifest-path src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 
 # Windows host smoke test (auto-selects running default/sole non-system distro without waking stopped ones)

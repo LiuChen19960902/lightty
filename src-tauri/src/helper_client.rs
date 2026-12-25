@@ -32,6 +32,7 @@ const IMAGE: &[u8] = include_bytes!(env!("WSL_HELPER_BIN"));
 const IMAGE: &[u8] = &[];
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(15);
+const HERDR_INSTALL_RPC_TIMEOUT: Duration = Duration::from_secs(180);
 const USAGE_RPC_TIMEOUT: Duration = Duration::from_secs(300);
 const PROBE: &str = r#"
 u=$(id -u) || exit 1
@@ -483,7 +484,12 @@ impl HelperClient {
         ) {
             return Err(io::Error::other("Use a usage dashboard session instead"));
         }
-        Ok(timeout(RPC_TIMEOUT, self.begin(request, None)).await??.0)
+        let wait = if matches!(request, HelperRequest::InstallHerdrRail { .. }) {
+            HERDR_INSTALL_RPC_TIMEOUT
+        } else {
+            RPC_TIMEOUT
+        };
+        Ok(timeout(wait, self.begin(request, None)).await??.0)
     }
 
     pub async fn usage_request(&self, request: HelperRequest) -> io::Result<String> {

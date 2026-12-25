@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import {
   BarChart3,
   Globe,
+  Languages,
   Layers,
   Moon,
   PanelRight,
@@ -182,6 +183,17 @@ export function TopToolbar({ store }: { store: WorkspaceStore }) {
           <span>{t.servicePreview}</span>
         </button>
       )}
+      <button
+        className={"service-action" + (store.herdrRailDialog ? " is-active" : "")}
+        title={t.herdrRailTitle}
+        onClick={() => {
+          store.herdrRailDialog = true;
+          store.changed();
+        }}
+      >
+        <Languages />
+        <span>{t.herdrRail}</span>
+      </button>
       <button
         className="launch"
         title={t.openExternalTerminalTitle(store.targetDir)}

@@ -1,6 +1,7 @@
 mod fs_ops;
 mod git_ops;
 mod herdr;
+mod herdr_rail;
 mod local_config;
 mod preview_guard;
 mod pty;
@@ -180,7 +181,9 @@ fn file_request(request: HelperRequest) -> Response {
         | UsageAuditSummary { .. }
         | UsageAuditToolDetail { .. }
         | UsageAuditSearch { .. }
-        | UsageRootTokens { .. } => unreachable!("non-file operations are handled on dedicated channels"),
+        | UsageRootTokens { .. }
+        | GetHerdrRailStatus
+        | InstallHerdrRail { .. } => unreachable!("non-file operations are handled on dedicated channels"),
     })
 }
 
@@ -253,6 +256,14 @@ fn dispatch(out: Sender<Frame>, control: &pty::Control) -> io::Result<()> {
         let mut worker = usage::RootTokenWorker::new();
         for (id, request) in root_rx {
             reply(&root_out, id, worker.handle(request));
+        }
+    });
+    // Isolate herdr/rail setup onto its own worker thread so optional herdr downloads never stall file ops or PTYs.
+    let (rail_tx, rail_rx) = bounded(4);
+    let rail_out = out.clone();
+    thread::spawn(move || {
+        for (id, request) in rail_rx {
+            reply(&rail_out, id, herdr_rail::handle(request));
         }
     });
     let (watches, commands) = bounded(8);
@@ -330,6 +341,9 @@ fn dispatch(out: Sender<Frame>, control: &pty::Control) -> io::Result<()> {
             | HelperRequest::UsageAuditToolDetail { .. }
             | HelperRequest::UsageAuditSearch { .. } => audit_tx.try_send((id, request)).is_ok(),
             HelperRequest::UsageRootTokens { .. } => root_tx.try_send((id, request)).is_ok(),
+            HelperRequest::GetHerdrRailStatus | HelperRequest::InstallHerdrRail { .. } => {
+                rail_tx.try_send((id, request)).is_ok()
+            }
             _ => files.try_send((id, request)).is_ok(),
         };
         if !queued {

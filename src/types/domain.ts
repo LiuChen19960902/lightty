@@ -183,6 +183,45 @@ export interface ProjectSpace {
   activeTerminalId?: number;
 }
 
+export interface GitDiffOutcome {
+  diff: string;
+  is_binary: boolean;
+  truncated: boolean;
+}
+export interface HerdrRailStatus {
+  missing_deps: string[];
+  herdr_installed: boolean;
+  herdr_bin: string | null;
+  herdr_version: string | null;
+  plugin_installed: boolean;
+  plugin_source: string | null;
+  keybindings_configured: boolean;
+  config_path: string;
+  install_dir: string;
+  env_path: string;
+  env_configured: boolean;
+  base_url: string;
+  model: string;
+  fallbacks: string;
+  has_api_key: boolean;
+}
+export interface HerdrRailInstallOutcome {
+  status: HerdrRailStatus;
+  installed_herdr: boolean;
+  installed_plugin: boolean;
+  updated_keybindings: boolean;
+  updated_env: boolean;
+  reloaded_herdr: boolean;
+}
+export interface HerdrRailInstallInput {
+  installHerdr: boolean;
+  configureKeybindings: boolean;
+  baseUrl?: string;
+  apiKey?: string;
+  model?: string;
+  fallbacks?: string;
+}
+
 export interface Operations {
   list_ssh_hosts: [Record<string, never>, { result: "ssh_hosts"; hosts: SshHost[]; mosh_available: boolean }];
   list_dir: [{ path: string; include_hidden: boolean }, { result: "dir_list"; entries: DirEntryItem[] }];
@@ -208,6 +247,18 @@ export interface Operations {
   git_diff: [
     { repo_root: string; rel_path: string; staged: boolean; untracked: boolean },
     { result: "git_diff"; diff: string; is_binary: boolean; truncated: boolean },
+  ];
+  get_herdr_rail_status: [Record<string, never>, { result: "herdr_rail_status" } & HerdrRailStatus];
+  install_herdr_rail: [
+    {
+      install_herdr: boolean;
+      configure_keybindings: boolean;
+      base_url?: string;
+      api_key?: string;
+      model?: string;
+      fallbacks?: string;
+    },
+    { result: "herdr_rail_installed" } & HerdrRailInstallOutcome,
   ];
 }
 type Ack = { result: "ack" };

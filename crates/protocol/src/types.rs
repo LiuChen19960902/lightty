@@ -236,6 +236,23 @@ pub enum HelperRequest {
         #[serde(default)]
         force_refresh: bool,
     },
+    /// Inspects herdr, herdr-rail plugin, keybindings, and non-secret translation config status.
+    GetHerdrRailStatus,
+    /// Installs/updates herdr (optional) and the embedded herdr-rail plugin into standard XDG user directories.
+    InstallHerdrRail {
+        #[serde(default = "default_true")]
+        install_herdr: bool,
+        #[serde(default = "default_true")]
+        configure_keybindings: bool,
+        #[serde(default)]
+        base_url: Option<String>,
+        #[serde(default)]
+        api_key: Option<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        fallbacks: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -296,6 +313,10 @@ fn is_zero(value: &u16) -> bool {
 
 fn default_editable_bytes() -> u64 {
     DEFAULT_EDITABLE_BYTES
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl TryFrom<String> for GuestPosixPath {
@@ -369,6 +390,35 @@ pub struct GitDiffOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HerdrRailStatusOutcome {
+    pub missing_deps: Vec<String>,
+    pub herdr_installed: bool,
+    pub herdr_bin: Option<String>,
+    pub herdr_version: Option<String>,
+    pub plugin_installed: bool,
+    pub plugin_source: Option<String>,
+    pub keybindings_configured: bool,
+    pub config_path: String,
+    pub install_dir: String,
+    pub env_path: String,
+    pub env_configured: bool,
+    pub base_url: String,
+    pub model: String,
+    pub fallbacks: String,
+    pub has_api_key: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HerdrRailInstallOutcome {
+    pub status: HerdrRailStatusOutcome,
+    pub installed_herdr: bool,
+    pub installed_plugin: bool,
+    pub updated_keybindings: bool,
+    pub updated_env: bool,
+    pub reloaded_herdr: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum HelperResponse {
     SshHosts {
@@ -406,6 +456,8 @@ pub enum HelperResponse {
     JsonPayload {
         json: String,
     },
+    HerdrRailStatus(HerdrRailStatusOutcome),
+    HerdrRailInstalled(HerdrRailInstallOutcome),
     Error(HelperError),
 }
 
@@ -540,6 +592,23 @@ mod tests {
             HelperResponse::Error(HelperError::WriteConflict {
                 current_size: 1,
                 current_mtime_ns: time,
+            }),
+            HelperResponse::HerdrRailStatus(HerdrRailStatusOutcome {
+                missing_deps: vec![],
+                herdr_installed: true,
+                herdr_bin: Some("/home/u/.local/bin/herdr".into()),
+                herdr_version: Some("herdr 0.9.5".into()),
+                plugin_installed: true,
+                plugin_source: Some("local:/home/u/.local/share/herdr-rail".into()),
+                keybindings_configured: true,
+                config_path: "/home/u/.config/herdr/config.toml".into(),
+                install_dir: "/home/u/.local/share/herdr-rail".into(),
+                env_path: "/home/u/.config/polyglot-llm/.env".into(),
+                env_configured: true,
+                base_url: "https://api.example.com/v1".into(),
+                model: "gpt-4.1-mini".into(),
+                fallbacks: String::new(),
+                has_api_key: true,
             }),
         ];
         for value in values {

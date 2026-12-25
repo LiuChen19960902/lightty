@@ -370,6 +370,40 @@ const en = {
     (isDirectory ? " and all its contents" : "") +
     " will be permanently deleted. Unsaved edits will remain in open tabs.",
   errRemoteNoUnc: "Remote files do not have a local UNC path",
+
+  // Herdr translation sidebar installer
+  herdrRail: "Translate",
+  herdrRailTitle: "Herdr & Translation Sidebar (Alt+E)",
+  herdrRailSubtitle:
+    "Installs into standard Linux directories (~/.local/share/herdr-rail). Works both inside Lightty and when launching herdr directly in any terminal.",
+  herdrRailStatusHerdr: "Herdr",
+  herdrRailStatusPlugin: "herdr-rail Plugin",
+  herdrRailStatusKeys: "Alt+E / prefix+E Shortcuts",
+  herdrRailStatusEnv: "Translation API (.env)",
+  herdrRailInstalled: "Installed",
+  herdrRailNotInstalled: "Not installed",
+  herdrRailConfigured: "Configured",
+  herdrRailNeedsConfig: "Needs API config",
+  herdrRailMissingDeps: (deps: string) =>
+    `Missing required Linux tools: ${deps}. Install first: sudo apt-get update && sudo apt-get install -y ${deps.replaceAll(", ", " ")}`,
+  herdrRailAutoInstallHerdr: "Auto-install herdr if missing (https://herdr.dev/install.sh)",
+  herdrRailConfigureKeys: "Configure Alt+E & prefix+E shortcuts in herdr config.toml",
+  herdrRailBaseUrl: "Base URL",
+  herdrRailApiKey: "API Key",
+  herdrRailApiKeySavedPlaceholder: "Saved (leave blank to keep existing key)",
+  herdrRailApiKeyPlaceholder: "sk-... (stored locally with 0600 permissions)",
+  herdrRailModel: "Model",
+  herdrRailModelPlaceholder: "e.g. deepseek-chat / gpt-4.1-mini",
+  herdrRailFallbacks: "Fallbacks",
+  herdrRailFallbacksPlaceholder: "Optional comma-separated fallback models",
+  herdrRailInstallBtn: "Install & Save",
+  herdrRailUpdateBtn: "Update & Save",
+  herdrRailInstalling: "Installing...",
+  herdrRailSuccess:
+    "Ready! Run `herdr` in Lightty or any terminal and press Alt+E (or prefix+E) to toggle the translation sidebar.",
+  herdrRailRemoteOffline: "Connect the remote host first before configuring herdr-rail on it.",
+  herdrRailPersonaHint:
+    "English target defaults to the LA K–12 teacher persona (optional override: ~/.config/polyglot-llm/persona-en.txt).",
 };
 
 type Messages = typeof en;
@@ -731,6 +765,40 @@ const zh: Messages = {
     (isDirectory ? " 及其全部内容" : "") +
     "将被永久删除；未保存的编辑仍保留在打开的标签页中。",
   errRemoteNoUnc: "远端文件没有本地 UNC 路径",
+
+  // Herdr translation sidebar installer
+  herdrRail: "翻译栏",
+  herdrRailTitle: "Herdr 与翻译栏一键安装（Alt+E）",
+  herdrRailSubtitle:
+    "直接安装到 Linux 标准用户目录（~/.local/share/herdr-rail），完全独立于 Lightty：既可在 Lightty 中使用，也可不开 Lightty 直接在任意终端运行 herdr 按 Alt+E 使用。",
+  herdrRailStatusHerdr: "Herdr 主程序",
+  herdrRailStatusPlugin: "herdr-rail 插件",
+  herdrRailStatusKeys: "Alt+E / prefix+E 快捷键",
+  herdrRailStatusEnv: "翻译 API 配置（.env）",
+  herdrRailInstalled: "已安装",
+  herdrRailNotInstalled: "未安装",
+  herdrRailConfigured: "已配置",
+  herdrRailNeedsConfig: "待填 API 配置",
+  herdrRailMissingDeps: (deps: string) =>
+    `缺少必需 Linux 命令：${deps}。请先安装：sudo apt-get update && sudo apt-get install -y ${deps.replaceAll(", ", " ")}`,
+  herdrRailAutoInstallHerdr: "若未安装 herdr，自动通过官方脚本安装（https://herdr.dev/install.sh）",
+  herdrRailConfigureKeys: "在 herdr config.toml 中自动写入 Alt+E 与 prefix+E 快捷键",
+  herdrRailBaseUrl: "接口地址",
+  herdrRailApiKey: "API Key",
+  herdrRailApiKeySavedPlaceholder: "已保存（留空则保留原 Key）",
+  herdrRailApiKeyPlaceholder: "sk-...（本地 0600 权限保存）",
+  herdrRailModel: "首选模型",
+  herdrRailModelPlaceholder: "例如 deepseek-chat / gpt-4.1-mini",
+  herdrRailFallbacks: "回退模型",
+  herdrRailFallbacksPlaceholder: "可选，逗号分隔的备选模型名",
+  herdrRailInstallBtn: "一键安装并保存",
+  herdrRailUpdateBtn: "更新插件并保存",
+  herdrRailInstalling: "正在安装...",
+  herdrRailSuccess:
+    "安装完成！在 Lightty 或任意终端运行 herdr，按 Alt+E（或 prefix+E）即可开关右侧翻译栏。",
+  herdrRailRemoteOffline: "请先连接远端主机，再为其安装和配置 herdr-rail。",
+  herdrRailPersonaHint:
+    "英文目标默认使用洛杉矶 K–12 教师人设（如需自定义可写 ~/.config/polyglot-llm/persona-en.txt）。",
 };
 
 const DICT: Record<Lang, Messages> = { en, zh };

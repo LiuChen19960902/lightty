@@ -1683,6 +1683,73 @@ details summary {
 .remote-dialog footer {
   margin-top: 6px;
 }
+.rail-dialog {
+  width: 540px;
+}
+.rail-dialog header strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.rail-subtitle {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.rail-status-list {
+  display: grid;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+.rail-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.rail-status-row svg {
+  color: var(--muted);
+}
+.rail-status-row svg.is-ok {
+  color: var(--primary);
+}
+.rail-status-row small {
+  margin-left: auto;
+  max-width: 270px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.rail-dialog label.rail-check {
+  color: var(--text);
+  font-size: 12px;
+  gap: 8px;
+  cursor: pointer;
+}
+.rail-dialog label.rail-check input {
+  width: auto;
+  margin-left: 0;
+  accent-color: var(--primary);
+}
+.rail-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.rail-success {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
 .remote-state {
   padding: 18px 14px;
   overflow: auto;

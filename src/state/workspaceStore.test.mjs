@@ -1563,3 +1563,71 @@ test("AuditInspectorView renders ~/.claude audit with sing-box contact gate when
     globalThis.fetch = prevFetch;
   }
 });
+
+test("WorkspaceStore queries and installs herdr-rail through active target helper without echoing secrets", async () => {
+  const f = spacesFixture();
+  const ipc = window.__TAURI_INTERNALS__;
+  const seen = [];
+  const orig = ipc.invoke;
+  ipc.invoke = async (cmd, args) => {
+    if (cmd === "helper_request" && (args?.request?.op === "get_herdr_rail_status" || args?.request?.op === "install_herdr_rail")) {
+      seen.push(args);
+      const status = {
+        missing_deps: [],
+        herdr_installed: true,
+        herdr_bin: "/home/dev/.local/bin/herdr",
+        herdr_version: "herdr 0.9.5",
+        plugin_installed: args.request.op === "install_herdr_rail",
+        plugin_source: args.request.op === "install_herdr_rail" ? "local:/home/dev/.local/share/herdr-rail" : null,
+        keybindings_configured: args.request.op === "install_herdr_rail",
+        config_path: "/home/dev/.config/herdr/config.toml",
+        install_dir: "/home/dev/.local/share/herdr-rail",
+        env_path: "/home/dev/.config/polyglot-llm/.env",
+        env_configured: args.request.op === "install_herdr_rail",
+        base_url: args.request.base_url ?? "",
+        model: args.request.model ?? "",
+        fallbacks: args.request.fallbacks ?? "",
+        has_api_key: args.request.op === "install_herdr_rail",
+      };
+      return args.request.op === "get_herdr_rail_status"
+        ? { result: "herdr_rail_status", ...status }
+        : {
+            result: "herdr_rail_installed",
+            status,
+            installed_herdr: false,
+            installed_plugin: true,
+            updated_keybindings: true,
+            updated_env: true,
+            reloaded_herdr: true,
+          };
+    }
+    return orig(cmd, args);
+  };
+
+  const s = await f.connect();
+  const before = await s.getHerdrRailStatus();
+  assert.equal(before.herdr_installed, true);
+  assert.equal(before.plugin_installed, false);
+
+  const after = await s.installHerdrRail({
+    installHerdr: true,
+    configureKeybindings: true,
+    baseUrl: "  https://api.example.com/v1  ",
+    apiKey: "   ",
+    model: "  deepseek-chat ",
+    fallbacks: " fb-1 ",
+  });
+  assert.equal(after.installed_plugin, true);
+  assert.equal(after.status.plugin_installed, true);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1].distro, "Ubuntu2");
+  assert.deepEqual(seen[1].request, {
+    op: "install_herdr_rail",
+    install_herdr: true,
+    configure_keybindings: true,
+    base_url: "https://api.example.com/v1",
+    model: "deepseek-chat",
+    fallbacks: "fb-1",
+  });
+  assert.equal("api_key" in seen[1].request, false, "blank apiKey must be omitted so existing secret stays untouched");
+});
