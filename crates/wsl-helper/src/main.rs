@@ -5,6 +5,7 @@ mod herdr_rail;
 mod local_config;
 mod preview_guard;
 mod pty;
+mod settings;
 mod ssh_config;
 mod usage;
 mod usage_audit;
@@ -173,6 +174,9 @@ fn file_request(request: HelperRequest) -> Response {
         HelperRequest::StageTempFile { ext, data } => HelperResponse::TempFileStaged {
             path: fs_ops::stage_temp_file(&ext, &data).map_err(at(Path::new("/tmp")))?,
         },
+        HelperRequest::GetLighttySettings | HelperRequest::SaveLighttySettings(_) => {
+            settings::handle(request)?
+        }
         OpenPreviewStream { .. }
         | SyncWatches { .. }
         | PtySpawn { .. }

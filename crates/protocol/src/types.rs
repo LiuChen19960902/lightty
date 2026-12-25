@@ -253,6 +253,10 @@ pub enum HelperRequest {
         #[serde(default)]
         fallbacks: Option<String>,
     },
+    /// Reads non-secret Lightty workbench, Claude audit, and canvas image/video provider settings.
+    GetLighttySettings,
+    /// Atomically updates ~/.config/lightty/canvas-providers.json and config.json (0600) while preserving untouched secrets and MCP servers.
+    SaveLighttySettings(SaveLighttySettingsInput),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -419,6 +423,59 @@ pub struct HerdrRailInstallOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LighttySettingsOutcome {
+    pub canvas_providers_path: String,
+    pub config_path: String,
+    pub image_base_url: String,
+    pub image_model: String,
+    pub has_image_api_key: bool,
+    pub video_base_url: String,
+    pub video_model: String,
+    pub has_video_api_key: bool,
+    pub default_image_provider: String,
+    pub default_video_provider: String,
+    pub mcp_servers: Vec<String>,
+    pub default_root: String,
+    pub claude_dir: String,
+    pub singbox_log: String,
+    pub singbox_expected_tag: String,
+    pub browser_wrapper: String,
+    pub monthly_fixed_cost_usd: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveLighttySettingsInput {
+    #[serde(default)]
+    pub image_base_url: Option<String>,
+    #[serde(default)]
+    pub image_api_key: Option<String>,
+    #[serde(default)]
+    pub image_model: Option<String>,
+    #[serde(default)]
+    pub video_base_url: Option<String>,
+    #[serde(default)]
+    pub video_api_key: Option<String>,
+    #[serde(default)]
+    pub video_model: Option<String>,
+    #[serde(default)]
+    pub default_image_provider: Option<String>,
+    #[serde(default)]
+    pub default_video_provider: Option<String>,
+    #[serde(default)]
+    pub default_root: Option<String>,
+    #[serde(default)]
+    pub claude_dir: Option<String>,
+    #[serde(default)]
+    pub singbox_log: Option<String>,
+    #[serde(default)]
+    pub singbox_expected_tag: Option<String>,
+    #[serde(default)]
+    pub browser_wrapper: Option<String>,
+    #[serde(default)]
+    pub monthly_fixed_cost_usd: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum HelperResponse {
     SshHosts {
@@ -458,6 +515,7 @@ pub enum HelperResponse {
     },
     HerdrRailStatus(HerdrRailStatusOutcome),
     HerdrRailInstalled(HerdrRailInstallOutcome),
+    LighttySettings(LighttySettingsOutcome),
     Error(HelperError),
 }
 

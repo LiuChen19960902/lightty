@@ -1682,3 +1682,92 @@ fn herdr_rail_install_surfaces_pipeline_download_error() {
     }
     h.close();
 }
+
+#[test]
+fn lightty_settings_reads_defaults_saves_0600_and_never_echoes_keys() {
+    let dir = temp();
+    let fake_home = dir.path().join("home");
+    let cfg_dir = fake_home.join(".config/lightty");
+    fs::create_dir_all(&cfg_dir).unwrap();
+    let providers_path = cfg_dir.join("canvas-providers.json");
+    let config_path = cfg_dir.join("config.json");
+    // 预置一个现有 MCP server，验证保存直连 API 设置时绝不破坏它
+    fs::write(
+        &providers_path,
+        r#"{"mcp_servers":{"custom-mcp":{"command":"/bin/true","args":[]}}}"#,
+    )
+    .unwrap();
+
+    let mut cmd = Command::new(BIN);
+    cmd.env("HERDR_CONFIG_PATH", "/nonexistent/lightty-test/config.toml")
+        .env("HOME", &fake_home)
+        .env("LIGHTTY_CONFIG_PATH", &config_path)
+        .env("LIGHTTY_CANVAS_PROVIDERS_CONFIG", &providers_path);
+    let mut h = Client::start(cmd);
+
+    let LighttySettings(initial) = h.call(GetLighttySettings) else {
+        panic!("expected LighttySettings");
+    };
+    assert_eq!(initial.image_base_url, "https://api.finecat.life");
+    assert_eq!(initial.image_model, "gpt-image-2");
+    assert!(!initial.has_image_api_key);
+    assert_eq!(initial.video_base_url, "https://api.finecat.life");
+    assert_eq!(initial.video_model, "doubao-seedance-2-0-mini-260615");
+    assert!(!initial.has_video_api_key);
+    assert_eq!(initial.mcp_servers, vec!["custom-mcp".to_string()]);
+
+    let resp = h.call(SaveLighttySettings(protocol::SaveLighttySettingsInput {
+        image_base_url: Some("https://api.finecat.life".into()),
+        image_api_key: Some("sk-img-secret-999".into()),
+        image_model: Some("gpt-image-2".into()),
+        video_base_url: Some("https://api.finecat.life".into()),
+        video_api_key: Some("sk-vid-secret-888".into()),
+        video_model: Some("doubao-seedance-2-5-260628".into()),
+        default_root: Some("/workpace".into()),
+        claude_dir: Some("/home/demo/.claude".into()),
+        singbox_log: Some("/var/log/sing-box.log".into()),
+        singbox_expected_tag: Some("proxy-a".into()),
+        monthly_fixed_cost_usd: Some("25".into()),
+        ..Default::default()
+    }));
+    let wire = serde_json::to_string(&resp).unwrap();
+    assert!(!wire.contains("sk-img-secret"), "image key must never echo back");
+    assert!(!wire.contains("sk-vid-secret"), "video key must never echo back");
+    let LighttySettings(saved) = resp else {
+        panic!("expected LighttySettings, got {resp:?}");
+    };
+    assert!(saved.has_image_api_key);
+    assert!(saved.has_video_api_key);
+    assert_eq!(saved.video_model, "doubao-seedance-2-5-260628");
+    assert_eq!(saved.default_image_provider, "api:finecat-image");
+    assert_eq!(saved.default_video_provider, "api:finecat-video");
+    assert_eq!(saved.default_root, "/workpace");
+    assert_eq!(saved.monthly_fixed_cost_usd, "25");
+    assert_eq!(fs::metadata(&providers_path).unwrap().mode() & 0o777, 0o600);
+    assert_eq!(fs::metadata(&config_path).unwrap().mode() & 0o777, 0o600);
+
+    // 留空 Key 再次保存模型，必须保留原密钥与已有 mcp_servers
+    let LighttySettings(saved2) = h.call(SaveLighttySettings(protocol::SaveLighttySettingsInput {
+        video_model: Some("doubao-seedance-2-6-flash-261215".into()),
+        ..Default::default()
+    })) else {
+        panic!("expected LighttySettings on second save");
+    };
+    assert!(saved2.has_image_api_key);
+    assert!(saved2.has_video_api_key);
+    assert_eq!(saved2.video_model, "doubao-seedance-2-6-flash-261215");
+    let raw_providers: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&providers_path).unwrap()).unwrap();
+    assert_eq!(raw_providers["api_providers"]["finecat-image"]["api_key"], "sk-img-secret-999");
+    assert_eq!(raw_providers["api_providers"]["finecat-video"]["api_key"], "sk-vid-secret-888");
+    assert!(raw_providers["mcp_servers"]["custom-mcp"].is_object());
+
+    // 非法月费数字必须被拒绝
+    let bad = h.call(SaveLighttySettings(protocol::SaveLighttySettingsInput {
+        monthly_fixed_cost_usd: Some("not-a-number".into()),
+        ..Default::default()
+    }));
+    assert!(matches!(bad, Error(HelperError::Io { .. })), "{bad:?}");
+
+    h.close();
+}
