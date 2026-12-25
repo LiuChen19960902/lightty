@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
   type DragEvent,
+  type InputHTMLAttributes,
+  type TextareaHTMLAttributes,
 } from "react";
 import {
   Background,
@@ -80,6 +82,7 @@ import {
   type MediaKind,
   type VideoMode,
 } from "./modelCapabilities";
+import { imeTransition, shouldIsolateCanvasKeyEvent, type ImeState } from "./imeGuard";
 import "./canvas.css";
 
 interface FlowNodeData extends Record<string, unknown> {
@@ -104,6 +107,7 @@ interface CanvasActions {
     id: string,
     patch: { title?: string; data?: Partial<CanvasNodeData>; status?: CanvasNodeStatus; error?: string | null },
   ) => void;
+  setComposing: (delta: number) => void;
   deleteNode: (id: string) => void;
   runNode: (id: string) => void;
   locateFile: (path: string) => void;
@@ -119,6 +123,114 @@ function useCanvasActions(): CanvasActions {
   return ctx;
 }
 
+function useImeBufferedField(
+  externalValue: string,
+  onCommit: (next: string) => void,
+  setComposing: (delta: number) => void,
+) {
+  const stateRef = useRef<ImeState>({ draft: externalValue, composing: false });
+  const [draft, setDraft] = useState(externalValue);
+  const countedRef = useRef(false);
+
+  const syncCount = useCallback(
+    (active: boolean) => {
+      if (active === countedRef.current) return;
+      countedRef.current = active;
+      setComposing(active ? 1 : -1);
+    },
+    [setComposing],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (countedRef.current) {
+        countedRef.current = false;
+        setComposing(-1);
+      }
+    };
+  }, [setComposing]);
+
+  useEffect(() => {
+    const res = imeTransition(stateRef.current, { type: "externalSync", value: externalValue });
+    stateRef.current = res.state;
+    if (!res.state.composing) setDraft(res.state.draft);
+  }, [externalValue]);
+
+  return {
+    value: draft,
+    onCompositionStart: () => {
+      const res = imeTransition(stateRef.current, { type: "compositionStart" });
+      stateRef.current = res.state;
+      syncCount(true);
+    },
+    onCompositionEnd: (e: React.CompositionEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const next = e.currentTarget.value;
+      const res = imeTransition(stateRef.current, { type: "compositionEnd", value: next });
+      stateRef.current = res.state;
+      syncCount(false);
+      setDraft(res.state.draft);
+      if (res.commit !== undefined) onCommit(res.commit);
+    },
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      const next = e.target.value;
+      const nativeComposing = (e.nativeEvent as InputEvent | undefined)?.isComposing;
+      const res = imeTransition(stateRef.current, {
+        type: "change",
+        value: next,
+        isComposing: nativeComposing,
+      });
+      stateRef.current = res.state;
+      syncCount(res.state.composing);
+      setDraft(res.state.draft);
+      if (res.commit !== undefined) onCommit(res.commit);
+    },
+    onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (stateRef.current.composing) {
+        const next = e.currentTarget.value;
+        const res = imeTransition(stateRef.current, { type: "compositionEnd", value: next });
+        stateRef.current = res.state;
+        syncCount(false);
+        setDraft(res.state.draft);
+        if (res.commit !== undefined && res.commit !== externalValue) onCommit(res.commit);
+      }
+    },
+    onKeyDown: (e: React.KeyboardEvent) => {
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation();
+    },
+    onKeyUp: (e: React.KeyboardEvent) => {
+      e.stopPropagation();
+      e.nativeEvent.stopPropagation();
+    },
+  };
+}
+
+function ImeInput({
+  value,
+  onCommit,
+  ...rest
+}: Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> & {
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const { setComposing } = useCanvasActions();
+  const bind = useImeBufferedField(value, onCommit, setComposing);
+  return <input {...rest} {...bind} />;
+}
+
+function ImeTextarea({
+  value,
+  onCommit,
+  ...rest
+}: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> & {
+  value: string;
+  onCommit: (next: string) => void;
+}) {
+  const { setComposing } = useCanvasActions();
+  const bind = useImeBufferedField(value, onCommit, setComposing);
+  return <textarea {...rest} {...bind} />;
+}
+
 function PromptNode({ id, data, selected }: NodeProps<FlowNode>) {
   const ctx = useCanvasActions();
   const { t } = ctx.store;
@@ -127,11 +239,11 @@ function PromptNode({ id, data, selected }: NodeProps<FlowNode>) {
     <div className={"cv-node" + (selected ? " is-selected" : "")}>
       <div className="cv-node-head">
         <Type />
-        <input
+        <ImeInput
           className="cv-node-title nodrag"
           value={data.title}
           aria-label={t.promptTitleAria}
-          onChange={(e) => ctx.updateNode(id, { title: e.target.value })}
+          onCommit={(title) => ctx.updateNode(id, { title })}
         />
         <button
           className="cv-icon-btn danger nodrag"
@@ -142,11 +254,11 @@ function PromptNode({ id, data, selected }: NodeProps<FlowNode>) {
         </button>
       </div>
       <div className="cv-node-body">
-        <textarea
+        <ImeTextarea
           className="cv-textarea nodrag nowheel"
           placeholder={t.promptPlaceholder}
           value={text}
-          onChange={(e) => ctx.updateNode(id, { data: { text: e.target.value } })}
+          onCommit={(next) => ctx.updateNode(id, { data: { text: next } })}
         />
       </div>
       <Handle type="source" position={Position.Right} id="text" />
@@ -226,11 +338,11 @@ function ImageNode({ id, data, selected }: NodeProps<FlowNode>) {
       <Handle type="target" position={Position.Left} id="media" />
       <div className="cv-node-head">
         <ImageIcon />
-        <input
+        <ImeInput
           className="cv-node-title nodrag"
           value={data.title}
           aria-label={t.imageNodeTitleAria}
-          onChange={(e) => ctx.updateNode(id, { title: e.target.value })}
+          onCommit={(title) => ctx.updateNode(id, { title })}
         />
         <button
           className="cv-icon-btn danger nodrag"
@@ -266,14 +378,14 @@ function ImageNode({ id, data, selected }: NodeProps<FlowNode>) {
           url={url}
           onZoom={url ? () => ctx.openLightbox(path, url) : undefined}
         />
-        <input
+        <ImeInput
           className="cv-input nodrag"
           placeholder="/path/to/image.png"
           value={path}
-          onChange={(e) =>
+          onCommit={(next) =>
             ctx.updateNode(id, {
-              data: { path: e.target.value },
-              status: e.target.value.trim() ? "done" : "idle",
+              data: { path: next },
+              status: next.trim() ? "done" : "idle",
             })
           }
         />
@@ -297,11 +409,11 @@ function VideoNode({ id, data, selected }: NodeProps<FlowNode>) {
       <Handle type="target" position={Position.Left} id="media" />
       <div className="cv-node-head">
         <Film />
-        <input
+        <ImeInput
           className="cv-node-title nodrag"
           value={data.title}
           aria-label={t.videoNodeTitleAria}
-          onChange={(e) => ctx.updateNode(id, { title: e.target.value })}
+          onCommit={(title) => ctx.updateNode(id, { title })}
         />
         {path && (
           <button
@@ -334,14 +446,14 @@ function VideoNode({ id, data, selected }: NodeProps<FlowNode>) {
           )}
         </div>
         <MediaFileFooter path={path} />
-        <input
+        <ImeInput
           className="cv-input nodrag"
           placeholder="/path/to/video.mp4"
           value={path}
-          onChange={(e) =>
+          onCommit={(next) =>
             ctx.updateNode(id, {
-              data: { path: e.target.value },
-              status: e.target.value.trim() ? "done" : "idle",
+              data: { path: next },
+              status: next.trim() ? "done" : "idle",
             })
           }
         />
@@ -453,11 +565,11 @@ function GeneratorNode({ id, data, selected }: NodeProps<FlowNode>) {
       />
       <div className="cv-node-head">
         <Sparkles />
-        <input
+        <ImeInput
           className="cv-node-title nodrag"
           value={data.title}
           aria-label={t.generatorNodeTitleAria}
-          onChange={(e) => ctx.updateNode(id, { title: e.target.value })}
+          onCommit={(title) => ctx.updateNode(id, { title })}
         />
         <span
           className={"cv-badge " + (running ? "running" : stale ? "error" : data.status)}
@@ -525,12 +637,11 @@ function GeneratorNode({ id, data, selected }: NodeProps<FlowNode>) {
         {(customModelMode || !isPresetModel) && (
           <div className="cv-field-row">
             <label />
-            <input
+            <ImeInput
               className="cv-input nodrag"
               value={storedModel}
               placeholder={t.customModelPlaceholder}
-              onChange={(e) => {
-                const typed = e.target.value;
+              onCommit={(typed) => {
                 const normalized = normalizeGeneratorDataForModel(mediaKind, typed, data.data);
                 ctx.updateNode(id, { data: { ...normalized, model: typed } });
               }}
@@ -709,12 +820,12 @@ function GeneratorNode({ id, data, selected }: NodeProps<FlowNode>) {
 
         <div className="cv-field-row">
           <label>{t.fieldProvider}</label>
-          <input
+          <ImeInput
             className="cv-input nodrag"
             value={provider}
             placeholder={t.providerAutoPlaceholder}
             title={t.providerTitle}
-            onChange={(e) => ctx.updateNode(id, { data: { provider: e.target.value } })}
+            onCommit={(next) => ctx.updateNode(id, { data: { provider: next } })}
           />
         </div>
 
@@ -862,11 +973,35 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
   const loadSeqRef = useRef(0);
   const savingRef = useRef(false);
   const dirtyRef = useRef(false);
+  const composingCountRef = useRef(0);
+  const stageRef = useRef<HTMLDivElement>(null);
   const mediaSessionsRef = useRef<Record<string, PreviewSession>>({});
   const inflightMediaRef = useRef<Set<string>>(new Set());
 
   nodesRef.current = nodes;
   edgesRef.current = edges;
+
+  const setComposing = useCallback((delta: number) => {
+    composingCountRef.current = Math.max(0, composingCountRef.current + delta);
+  }, []);
+
+  // 在原生冒泡阶段截断画布输入控件内及 IME 组合态的键盘事件，
+  // 防止冒泡到 document 被 @xyflow/react 的 useKeyPress（Shift/Space/Backspace）拦截冲突。
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const guard = (e: KeyboardEvent) => {
+      if (shouldIsolateCanvasKeyEvent(e)) {
+        e.stopPropagation();
+      }
+    };
+    el.addEventListener("keydown", guard);
+    el.addEventListener("keyup", guard);
+    return () => {
+      el.removeEventListener("keydown", guard);
+      el.removeEventListener("keyup", guard);
+    };
+  }, []);
 
   // Revoke unneeded media preview tokens; incrementing mediaGenRef automatically revokes in-flight create_preview_session responses.
   const revokeAllMedia = useCallback(() => {
@@ -945,14 +1080,14 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
   const loadFromDisk = useCallback(
     async (force = false) => {
       if (!store.online) return;
-      if ((dirtyRef.current || savingRef.current) && !force) return;
+      if ((dirtyRef.current || savingRef.current || composingCountRef.current > 0) && !force) return;
       const gen = sessionGenRef.current;
       const seq = ++loadSeqRef.current;
       try {
         const loaded = await store.readCanvasFile(canvasPath, tab.target);
         // Re-check after async read returns so project switches, concurrent edits, or stale responses never overwrite current state.
         if (gen !== sessionGenRef.current || seq !== loadSeqRef.current) return;
-        if ((dirtyRef.current || savingRef.current) && !force) return;
+        if ((dirtyRef.current || savingRef.current || composingCountRef.current > 0) && !force) return;
         if (loaded === null) {
           const empty = emptyCanvasDocument();
           baseDocRef.current = empty;
@@ -1120,12 +1255,25 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
   useEffect(() => {
     const gen = sessionGenRef.current;
     const timer = setInterval(() => {
-      if (!store.online || document.hidden || dirtyRef.current || savingRef.current) return;
+      if (
+        !store.online ||
+        document.hidden ||
+        dirtyRef.current ||
+        savingRef.current ||
+        composingCountRef.current > 0
+      )
+        return;
       if (store.active !== tab || !store.inspectorOpen) return;
       void store
         .statCanvasFile(canvasPath, tab.target)
         .then((stamp) => {
-          if (gen !== sessionGenRef.current || dirtyRef.current || savingRef.current) return;
+          if (
+            gen !== sessionGenRef.current ||
+            dirtyRef.current ||
+            savingRef.current ||
+            composingCountRef.current > 0
+          )
+            return;
           const prev = diskStampRef.current;
           const changed =
             (prev === null && stamp !== null) ||
@@ -1493,6 +1641,7 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
       upstreamByNode,
       resolveMediaUrl,
       updateNode,
+      setComposing,
       deleteNode,
       runNode,
       locateFile,
@@ -1506,6 +1655,7 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
       upstreamByNode,
       resolveMediaUrl,
       updateNode,
+      setComposing,
       deleteNode,
       runNode,
       locateFile,
@@ -1604,7 +1754,7 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
           </div>
         )}
 
-        <div className="canvas-stage" onDragOver={onDragOver} onDrop={onDrop}>
+        <div ref={stageRef} className="canvas-stage" onDragOver={onDragOver} onDrop={onDrop}>
           <ReactFlow
             nodes={nodes}
             edges={edges}

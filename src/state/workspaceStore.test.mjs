@@ -1943,3 +1943,50 @@ test("RootTokenView.activate avoids redundant re-fetch on repeated tab switches 
     globalThis.fetch = prevFetch;
   }
 });
+
+test("canvas IME guard buffers pinyin composition, blocks external clobber, and isolates xyflow key events", async () => {
+  const { imeTransition, shouldIsolateCanvasKeyEvent } = await import("../canvas/imeGuard.ts");
+
+  let st = { draft: "初始", composing: false };
+  // 1. 开始拼音输入，不提交中间态
+  let res = imeTransition(st, { type: "compositionStart" });
+  st = res.state;
+  assert.equal(st.composing, true);
+  assert.equal(res.commit, undefined);
+
+  res = imeTransition(st, { type: "change", value: "初始ni'hao", isComposing: true });
+  st = res.state;
+  assert.equal(st.draft, "初始ni'hao");
+  assert.equal(res.commit, undefined, "mid-composition pinyin must not trigger setNodes/save");
+
+  // 2. 组合期间磁盘/外部同步不得覆盖草稿打断输入法
+  res = imeTransition(st, { type: "externalSync", value: "初始" });
+  st = res.state;
+  assert.equal(st.draft, "初始ni'hao");
+  assert.equal(res.commit, undefined);
+
+  // 3. 选词上屏（compositionEnd）一次提交完整中文
+  res = imeTransition(st, { type: "compositionEnd", value: "初始你好" });
+  st = res.state;
+  assert.equal(st.composing, false);
+  assert.equal(st.draft, "初始你好");
+  assert.equal(res.commit, "初始你好");
+
+  // 4. 普通非组合输入立即提交；外部 MCP 更新正常同步
+  res = imeTransition(st, { type: "change", value: "初始你好！", isComposing: false });
+  st = res.state;
+  assert.equal(res.commit, "初始你好！");
+
+  res = imeTransition(st, { type: "externalSync", value: "MCP 写入的新提示词" });
+  st = res.state;
+  assert.equal(st.draft, "MCP 写入的新提示词");
+
+  // 5. 画布输入框内按 Shift / Space / Backspace / 方向键 或 IME Process(229) 必须阻断冒泡，防止被 ReactFlow 劫持
+  const textareaTarget = { tagName: "TEXTAREA", isContentEditable: false };
+  const divTarget = { tagName: "DIV", isContentEditable: false };
+  assert.equal(shouldIsolateCanvasKeyEvent({ target: textareaTarget, key: "Shift", shiftKey: true }), true);
+  assert.equal(shouldIsolateCanvasKeyEvent({ target: textareaTarget, key: " ", shiftKey: true }), true);
+  assert.equal(shouldIsolateCanvasKeyEvent({ target: textareaTarget, key: "Backspace" }), true);
+  assert.equal(shouldIsolateCanvasKeyEvent({ target: divTarget, key: "Process", keyCode: 229, isComposing: true }), true);
+  assert.equal(shouldIsolateCanvasKeyEvent({ target: divTarget, key: "Delete", isComposing: false }), false);
+});
