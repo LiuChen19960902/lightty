@@ -38,13 +38,14 @@ bash plugins/herdr-rail/install.sh
 在 `${XDG_CONFIG_HOME:-$HOME/.config}/polyglot-llm/.env`（建议 `chmod 600`）中配置 API 凭据和模型：
 
 ```bash
-TRANSLATE_BASE_URL="https://api.example.com/v1"
+TRANSLATE_BASE_URL="https://api.finecat.life"
 TRANSLATE_API_KEY="your-api-key"
 TRANSLATE_MODEL="your-primary-model"
 # 可选：逗号分隔的回退模型列表
 TRANSLATE_MODEL_FALLBACKS="fallback-model-1,fallback-model-2"
 ```
 
+- `TRANSLATE_BASE_URL` 默认值为 `https://api.finecat.life`（无路径根地址会自动补全 `/v1/chat/completions`；若使用其他 OpenAI 兼容或 Gemini 接口直接替换即可）。
 - 显式传入的环境变量优先级高于 `.env` 文件。
 - **英文提示词人设**：英文目标默认使用洛杉矶 K–12 教师人设（保留 Markdown 格式、技术细节与课堂自然口语）；如需替换为自定义英文人设，可写入 `${XDG_CONFIG_HOME:-$HOME/.config}/polyglot-llm/persona-en.txt` 或设置 `POLYGLOT_EN_PERSONA_FILE=/path/to/persona.txt`（仅作用于英文目标，不影响英译中与 `gloss` 模式；设 `POLYGLOT_EN_PERSONA_FILE=""` 可禁用默认覆盖文件）。
 - **思考强度与超时**：默认不发送 `reasoning_effort`（兼容 OpenAI `gpt-4.1-mini` / `gpt-4o` 等非推理模型）；如所用推理模型需要压低思考 token，可在 `.env` 中显式设置 `POLYGLOT_REASONING_EFFORT=none` 或 `low`。单次请求 `TRANSLATE_TIMEOUT`、回退链预算 `TRANSLATE_DEADLINE` 和 rail 整体超时 `RAIL_TRANSLATE_TIMEOUT` 默认均为 180 秒。

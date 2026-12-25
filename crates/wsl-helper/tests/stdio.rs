@@ -1468,6 +1468,7 @@ fn herdr_rail_status_and_install_deploy_embedded_plugin_and_protect_api_key() {
     assert!(!initial.keybindings_configured);
     assert!(!initial.env_configured);
     assert!(!initial.has_api_key);
+    assert_eq!(initial.base_url, "https://api.finecat.life");
 
     let secret_key = "sk-secret-123'quote$var";
     let resp = h.call(InstallHerdrRail {

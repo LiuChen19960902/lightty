@@ -52,7 +52,7 @@ if [[ -z "${TRANSLATE_API_KEY:-}" || -z "${TRANSLATE_BASE_URL:-}" || -z "${TRANS
 	fi
 fi
 
-: "${TRANSLATE_BASE_URL:?TRANSLATE_BASE_URL is not set; put it in ${XDG_CONFIG_HOME:-$HOME/.config}/polyglot-llm/.env}"
+: "${TRANSLATE_BASE_URL:=https://api.finecat.life}"
 : "${TRANSLATE_API_KEY:?TRANSLATE_API_KEY is not set; put it in ${XDG_CONFIG_HOME:-$HOME/.config}/polyglot-llm/.env}"
 : "${TRANSLATE_MODEL:?TRANSLATE_MODEL is not set; put it in ${XDG_CONFIG_HOME:-$HOME/.config}/polyglot-llm/.env}"
 : "${TRANSLATE_TIMEOUT:=180}"
@@ -513,6 +513,19 @@ gemini_endpoint() {
 	fi
 }
 
+# OpenAI 兼容端点：无路径根地址（如 https://api.finecat.life）自动补 /v1/chat/completions；
+# 已带路径（如 .../v1 或 .../api/v3）补 /chat/completions；已带 /chat/completions 原样使用。
+openai_endpoint() {
+	local base="${TRANSLATE_BASE_URL%/}"
+	if [[ "$base" == */chat/completions ]]; then
+		printf '%s' "$base"
+	elif [[ "$base" =~ ^https?://[^/]+$ ]]; then
+		printf '%s/v1/chat/completions' "$base"
+	else
+		printf '%s/chat/completions' "$base"
+	fi
+}
+
 # build_request 按模型选协议，结果放 PAYLOAD / REQUEST_URL / REQUEST_STYLE。
 # gemini 的上一轮回复是 model 角色，追问仍是 user 角色，和 OpenAI 的 assistant 不同。
 build_request() {
@@ -544,7 +557,7 @@ build_request() {
 		return 0
 	fi
 	REQUEST_STYLE="openai"
-	REQUEST_URL="${TRANSLATE_BASE_URL%/}/chat/completions"
+	REQUEST_URL="$(openai_endpoint)"
 	PAYLOAD="$(jq -n \
 		--arg model "$model" \
 		--arg reasoning_effort "${POLYGLOT_REASONING_EFFORT:-}" \

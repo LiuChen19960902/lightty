@@ -17,7 +17,8 @@ const REQUIRED_DEPS: [&str; 4] = ["python3", "curl", "jq", "perl"];
 const DEFAULT_HERDR_INSTALL_CMD: &str =
     r#"tmp="$(mktemp)" && trap 'rm -f "$tmp"' EXIT && curl -fsSL https://herdr.dev/install.sh -o "$tmp" && sh "$tmp""#;
 
-const PLACEHOLDER_BASE_URL: &str = "https://api.example.com/v1";
+const DEFAULT_BASE_URL: &str = "https://api.finecat.life";
+const LEGACY_PLACEHOLDER_BASE_URL: &str = "https://api.example.com/v1";
 const PLACEHOLDER_API_KEY: &str = "your-api-key";
 const PLACEHOLDER_MODEL: &str = "your-model-name";
 
@@ -41,8 +42,8 @@ description = "rail: 开关右侧翻译栏"
 "#;
 
 const ENV_TEMPLATE: &str = r#"# herdr-rail 内置翻译后端配置（权限 0600）
-# 填入你的 OpenAI 兼容或 Gemini API 凭据后即可使用 Alt+E 打开右侧翻译栏。
-TRANSLATE_BASE_URL="https://api.example.com/v1"
+# 填入你的 API Key 与模型名后即可使用 Alt+E 打开右侧翻译栏。
+TRANSLATE_BASE_URL="https://api.finecat.life"
 TRANSLATE_API_KEY="your-api-key"
 TRANSLATE_MODEL="your-model-name"
 # 可选：逗号分隔的回退模型列表
@@ -263,7 +264,15 @@ fn inspect_status(env: &RailEnv) -> HerdrRailStatusOutcome {
     let keybindings_configured = has_keybindings(&env.config_path);
 
     let env_map = read_env_map(&env.env_path);
-    let base_url = clean_non_placeholder(env_map.get("TRANSLATE_BASE_URL"), PLACEHOLDER_BASE_URL);
+    let raw_base_url = clean_non_placeholder(
+        env_map.get("TRANSLATE_BASE_URL"),
+        LEGACY_PLACEHOLDER_BASE_URL,
+    );
+    let base_url = if raw_base_url.is_empty() {
+        DEFAULT_BASE_URL.to_string()
+    } else {
+        raw_base_url
+    };
     let model = clean_non_placeholder(env_map.get("TRANSLATE_MODEL"), PLACEHOLDER_MODEL);
     let fallbacks = env_map
         .get("TRANSLATE_MODEL_FALLBACKS")

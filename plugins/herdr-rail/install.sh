@@ -211,8 +211,8 @@ if [[ ! -f "$ENV_FILE" ]]; then
 		umask 077
 		cat > "$ENV_FILE" <<'EOF'
 # herdr-rail 内置翻译后端配置（权限 0600）
-# 填入你的 OpenAI 兼容或 Gemini API 凭据后即可使用 Alt+E 打开右侧翻译栏。
-TRANSLATE_BASE_URL="https://api.example.com/v1"
+# 填入你的 API Key 与模型名后即可使用 Alt+E 打开右侧翻译栏。
+TRANSLATE_BASE_URL="https://api.finecat.life"
 TRANSLATE_API_KEY="your-api-key"
 TRANSLATE_MODEL="your-model-name"
 # 可选：逗号分隔的回退模型列表

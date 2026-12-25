@@ -10,7 +10,7 @@ export function HerdrRailDialog({ store }: { store: WorkspaceStore }) {
   const [installing, setInstalling] = useState(false);
   const [installHerdr, setInstallHerdr] = useState(true);
   const [configureKeys, setConfigureKeys] = useState(true);
-  const [baseUrl, setBaseUrl] = useState("");
+  const [baseUrl, setBaseUrl] = useState("https://api.finecat.life");
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
   const [fallbacks, setFallbacks] = useState("");
@@ -21,7 +21,9 @@ export function HerdrRailDialog({ store }: { store: WorkspaceStore }) {
 
   function applyStatus(next: HerdrRailStatus) {
     setStatus(next);
-    setBaseUrl((prev) => prev || next.base_url);
+    setBaseUrl((prev) =>
+      prev && prev !== "https://api.finecat.life" ? prev : next.base_url || "https://api.finecat.life",
+    );
     setModel((prev) => prev || next.model);
     setFallbacks((prev) => prev || next.fallbacks);
   }
@@ -65,10 +67,17 @@ export function HerdrRailDialog({ store }: { store: WorkspaceStore }) {
     setError("");
     setSuccess(false);
     try {
+      const hasCustomEnvInput = Boolean(
+        apiKey.trim() ||
+          model.trim() ||
+          fallbacks.trim() ||
+          status?.env_configured ||
+          baseUrl.trim() !== "https://api.finecat.life",
+      );
       const out = await store.installHerdrRail({
         installHerdr,
         configureKeybindings: configureKeys,
-        baseUrl,
+        baseUrl: hasCustomEnvInput ? baseUrl : undefined,
         apiKey,
         model,
         fallbacks: fallbacks.trim() || status?.fallbacks ? fallbacks : undefined,
@@ -194,7 +203,7 @@ export function HerdrRailDialog({ store }: { store: WorkspaceStore }) {
             disabled={installing}
             onChange={(e) => setBaseUrl(e.target.value)}
             spellCheck={false}
-            placeholder="https://api.openai.com/v1"
+            placeholder="https://api.finecat.life"
           />
         </label>
         <label>

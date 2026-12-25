@@ -316,6 +316,17 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(self.last_headers.get('x-goog-api-key'), 'local-test-only')
         self.assertNotIn('authorization', self.last_headers)
 
+    def test_bare_origin_base_url_normalizes_to_v1_chat_completions(self):
+        bare = f'http://127.0.0.1:{self.server.server_port}'
+        done = self.translate('检查日志', 'Check the logs.', 'EN-US', extra_env={'TRANSLATE_BASE_URL': bare})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.last_path, '/v1/chat/completions')
+
+        full = f'http://127.0.0.1:{self.server.server_port}/v1/chat/completions'
+        done_full = self.translate('检查日志', 'Check the logs.', 'EN-US', extra_env={'TRANSLATE_BASE_URL': full})
+        self.assertEqual(done_full.returncode, 0, done_full.stderr)
+        self.assertEqual(self.last_path, '/v1/chat/completions')
+
     def test_gloss_mode_sends_no_reasoning_effort_by_default(self):
         done = self.translate('We have a deadline.', 'deadline：这里是截止日期。不要理解成：死亡线。', 'ZH', task='gloss')
         self.assertEqual(done.returncode, 0, done.stderr)

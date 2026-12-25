@@ -189,7 +189,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(env_path.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(env_path.parent.stat().st_mode), 0o700)
         env_text = env_path.read_text(encoding="utf-8")
-        self.assertIn("TRANSLATE_BASE_URL", env_text)
+        self.assertIn('TRANSLATE_BASE_URL="https://api.finecat.life"', env_text)
         self.assertIn("TRANSLATE_API_KEY", env_text)
         self.assertIn("TRANSLATE_MODEL", env_text)
 
