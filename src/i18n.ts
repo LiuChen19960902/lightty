@@ -442,7 +442,7 @@ const en = {
   settingsSaved: "Settings saved to local config (0600 permissions).",
   settingsRemoteOffline: "Connect the remote host first before reading or saving its settings.",
   settingsMediaSubtitle:
-    "Configure FineCat / OpenAI-compatible direct APIs for Canvas image & video nodes. Stored locally in ~/.config/lightty/canvas-providers.json (0600).",
+    "Configure OpenAI-compatible direct APIs for Canvas image & video nodes. Stored locally in ~/.config/lightty/canvas-providers.json (0600).",
   settingsMediaImageSection: "Image Generation (api:finecat-image)",
   settingsMediaVideoSection: "Video Generation (api:finecat-video)",
   settingsShareApiKey: "Share the same API Key for Image & Video",
@@ -901,7 +901,7 @@ const zh: Messages = {
   settingsSaved: "设置已保存到本地配置文件（0600 权限）。",
   settingsRemoteOffline: "请先连接远端主机，再读取或保存其设置。",
   settingsMediaSubtitle:
-    "为画布生图与生视频节点配置 FineCat / OpenAI 兼容直连接口，本地写入 ~/.config/lightty/canvas-providers.json（0600 权限）。",
+    "为画布生图与生视频节点配置 OpenAI 兼容直连接口，本地写入 ~/.config/lightty/canvas-providers.json（0600 权限）。",
   settingsMediaImageSection: "生图接口（api:finecat-image）",
   settingsMediaVideoSection: "生视频接口（api:finecat-video）",
   settingsShareApiKey: "生图与生视频共用同一个 API Key",
