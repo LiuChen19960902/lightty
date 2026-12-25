@@ -1,7 +1,7 @@
 {
   "name": "lightty",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Lightty — Terminal-first lightweight Windows workbench for WSL2, herdr, and remote SSH/Mosh",
   "author": "FineCat",
   "license": "SEE LICENSE IN LICENSE",
