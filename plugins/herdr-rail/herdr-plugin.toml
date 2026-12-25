@@ -1,0 +1,18 @@
+id = "finecat.rail"
+name = "rail"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "右侧翻译栏：写中文，译成英文，追加到当前 pane 的输入框。"
+platforms = ["linux"]
+
+[[actions]]
+id = "toggle"
+title = "rail: 开关右侧翻译栏"
+contexts = ["pane", "workspace"]
+command = ["/usr/bin/python3", "bin/rail.py", "toggle"]
+
+[[panes]]
+id = "rail"
+title = "rail"
+placement = "split"
+command = ["/usr/bin/python3", "bin/rail.py", "view"]
