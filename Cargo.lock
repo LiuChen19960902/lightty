@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "canvas-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustix",
  "serde",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "lightty"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -2310,7 +2310,7 @@ dependencies = [
 
 [[package]]
 name = "protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -4087,7 +4087,7 @@ dependencies = [
 
 [[package]]
 name = "wsl-helper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossbeam-channel",
  "glob",
