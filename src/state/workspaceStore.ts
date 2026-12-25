@@ -832,6 +832,7 @@ export class WorkspaceStore {
       payload.default_image_provider = input.defaultImageProvider.trim();
     if (input.defaultVideoProvider !== undefined)
       payload.default_video_provider = input.defaultVideoProvider.trim();
+    if (input.canvasMcpAgents !== undefined) payload.canvas_mcp_agents = [...input.canvasMcpAgents];
     if (input.defaultRoot !== undefined) payload.default_root = input.defaultRoot.trim();
     if (input.claudeDir !== undefined) payload.claude_dir = input.claudeDir.trim();
     if (input.singboxLog !== undefined) payload.singbox_log = input.singboxLog.trim();

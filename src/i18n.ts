@@ -448,8 +448,13 @@ const en = {
   settingsShareApiKey: "Share the same API Key for Image & Video",
   settingsShareApiKeyHint: "Automatically reuses Image API Key above",
   settingsDefaultModel: "Default Model",
-  settingsMcpServers: "External MCP Providers",
-  settingsMcpNone: "None configured (direct API ready)",
+  settingsCanvasMcpSection: "Expose Canvas MCP (lightty-canvas) to Agents",
+  settingsCanvasMcpHint:
+    "Checked agents get the lightty-canvas MCP server written into their local config so they can create nodes, wire graphs, and trigger generation.",
+  settingsCanvasMcpDetected: "Detected",
+  settingsCanvasMcpNotDetected: "Not detected",
+  settingsCanvasMcpMissingBin:
+    "lightty-canvas-mcp binary not found in ~/.local/bin or PATH yet; place dist-linux/lightty-canvas-mcp in ~/.local/bin/ first.",
   settingsWorkbenchSubtitle:
     "Optional overrides stored in ~/.config/lightty/config.json. Claude Code itself continues to use your Linux/WSL ~/.claude CLI environment.",
   settingsDefaultRoot: "Default Root",
@@ -902,8 +907,13 @@ const zh: Messages = {
   settingsShareApiKey: "生图与生视频共用同一个 API Key",
   settingsShareApiKeyHint: "保存时自动复用上方生图 API Key",
   settingsDefaultModel: "默认模型",
-  settingsMcpServers: "已配置的外部 MCP",
-  settingsMcpNone: "无（已就绪直连 API）",
+  settingsCanvasMcpSection: "向 Agent 暴露画布 MCP（lightty-canvas）",
+  settingsCanvasMcpHint:
+    "勾选后会把 lightty-canvas MCP 写入对应 Agent 的本地配置，让 Agent 可直接创建节点、连线并驱动画布生成；取消勾选则仅移除该条目。",
+  settingsCanvasMcpDetected: "已检测到",
+  settingsCanvasMcpNotDetected: "未检测到",
+  settingsCanvasMcpMissingBin:
+    "尚未在 ~/.local/bin 或 PATH 中检测到 lightty-canvas-mcp，请先将 dist-linux/lightty-canvas-mcp 放到 ~/.local/bin/。",
   settingsWorkbenchSubtitle:
     "可选工作台覆盖项，保存在 ~/.config/lightty/config.json。Claude Code 本身继续使用 Linux/WSL 内的 ~/.claude 命令行环境。",
   settingsDefaultRoot: "默认启动目录",

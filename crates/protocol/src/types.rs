@@ -423,6 +423,15 @@ pub struct HerdrRailInstallOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanvasMcpAgentStatus {
+    pub id: String,
+    pub name: String,
+    pub config_path: String,
+    pub detected: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LighttySettingsOutcome {
     pub canvas_providers_path: String,
     pub config_path: String,
@@ -434,7 +443,10 @@ pub struct LighttySettingsOutcome {
     pub has_video_api_key: bool,
     pub default_image_provider: String,
     pub default_video_provider: String,
-    pub mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub canvas_mcp_bin: String,
+    #[serde(default)]
+    pub canvas_mcp_agents: Vec<CanvasMcpAgentStatus>,
     pub default_root: String,
     pub claude_dir: String,
     pub singbox_log: String,
@@ -461,6 +473,8 @@ pub struct SaveLighttySettingsInput {
     pub default_image_provider: Option<String>,
     #[serde(default)]
     pub default_video_provider: Option<String>,
+    #[serde(default)]
+    pub canvas_mcp_agents: Option<Vec<String>>,
     #[serde(default)]
     pub default_root: Option<String>,
     #[serde(default)]

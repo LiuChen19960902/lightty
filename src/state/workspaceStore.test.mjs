@@ -1765,7 +1765,11 @@ test("WorkspaceStore reads and saves unified Lightty settings while omitting bla
         has_video_api_key: args.request.op === "save_lightty_settings",
         default_image_provider: "api:finecat-image",
         default_video_provider: "api:finecat-video",
-        mcp_servers: [],
+        canvas_mcp_bin: "/home/dev/.local/bin/lightty-canvas-mcp",
+        canvas_mcp_agents: [
+          { id: "claude", name: "Claude Code", config_path: "/home/dev/.claude.json", detected: true, enabled: false },
+          { id: "codex", name: "Codex", config_path: "/home/dev/.codex/config.toml", detected: true, enabled: true },
+        ],
         default_root: "",
         claude_dir: "",
         singbox_log: "",
@@ -1780,6 +1784,7 @@ test("WorkspaceStore reads and saves unified Lightty settings while omitting bla
   const s = await f.connect();
   const initial = await s.getLighttySettings();
   assert.equal(initial.image_base_url, "https://api.finecat.life");
+  assert.equal(initial.canvas_mcp_agents.length, 2);
 
   const saved = await s.saveLighttySettings({
     imageBaseUrl: " https://api.finecat.life ",
@@ -1788,8 +1793,14 @@ test("WorkspaceStore reads and saves unified Lightty settings while omitting bla
     videoBaseUrl: " https://api.finecat.life ",
     videoApiKey: " sk-vid-test ",
     videoModel: " doubao-seedance-2-5-260628 ",
+    canvasMcpAgents: ["claude", "codex"],
   });
   assert.equal(saved.has_video_api_key, true);
   assert.equal("image_api_key" in seen[1].request, false, "blank imageApiKey must be omitted");
   assert.equal(seen[1].request.video_api_key, "sk-vid-test");
+  assert.deepEqual(seen[1].request.canvas_mcp_agents, ["claude", "codex"]);
+
+  // 保存工作台字段时未传 canvasMcpAgents，不应触碰 Agent MCP 配置
+  await s.saveLighttySettings({ defaultRoot: "/workpace" });
+  assert.equal("canvas_mcp_agents" in seen[2].request, false);
 });

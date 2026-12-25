@@ -1714,7 +1714,6 @@ fn lightty_settings_reads_defaults_saves_0600_and_never_echoes_keys() {
     assert_eq!(initial.video_base_url, "https://api.finecat.life");
     assert_eq!(initial.video_model, "doubao-seedance-2-0-mini-260615");
     assert!(!initial.has_video_api_key);
-    assert_eq!(initial.mcp_servers, vec!["custom-mcp".to_string()]);
 
     let resp = h.call(SaveLighttySettings(protocol::SaveLighttySettingsInput {
         image_base_url: Some("https://api.finecat.life".into()),
@@ -1768,6 +1767,151 @@ fn lightty_settings_reads_defaults_saves_0600_and_never_echoes_keys() {
         ..Default::default()
     }));
     assert!(matches!(bad, Error(HelperError::Io { .. })), "{bad:?}");
+
+    h.close();
+}
+
+#[test]
+fn canvas_mcp_agent_exposure_toggles_claude_codex_agy_pi_kimi_safely() {
+    let dir = temp();
+    let fake_home = dir.path().join("home");
+    let fake_bin = dir.path().join("lightty-canvas-mcp");
+    fs::write(&fake_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&fake_bin, Permissions::from_mode(0o755)).unwrap();
+
+    // 预置 5 个 Agent 的已有配置文件，验证切换勾选只增删 lightty-canvas，绝不破坏已有内容
+    fs::create_dir_all(fake_home.join(".codex")).unwrap();
+    fs::create_dir_all(fake_home.join(".gemini/config")).unwrap();
+    fs::create_dir_all(fake_home.join(".pi/agent")).unwrap();
+    fs::create_dir_all(fake_home.join(".kimi-code")).unwrap();
+
+    let claude_cfg = fake_home.join(".claude.json");
+    fs::write(
+        &claude_cfg,
+        r#"{"numStartups":42,"mcpServers":{"keep-me":{"command":"/bin/echo","args":["hi"]}}}"#,
+    )
+    .unwrap();
+
+    let codex_cfg = fake_home.join(".codex/config.toml");
+    fs::write(
+        &codex_cfg,
+        concat!(
+            "# top comment\n",
+            "model = \"gpt-5\"\n\n",
+            "[mcp_servers.other]\n",
+            "command = \"/usr/bin/other\"\n\n",
+            "[mcp_servers.lightty-canvas]\n",
+            "command = \"/old/path/lightty-canvas-mcp\"\n",
+            "startup_timeout_sec = 30\n\n",
+            "[mcp_servers.after]\n",
+            "command = \"/usr/bin/after\"\n",
+        ),
+    )
+    .unwrap();
+
+    let agy_cfg = fake_home.join(".gemini/config/mcp_config.json");
+    fs::write(&agy_cfg, r#"{"mcpServers":{"treg":{"command":"treg"}}}"#).unwrap();
+
+    let pi_cfg = fake_home.join(".pi/agent/mcp.json");
+    fs::write(&pi_cfg, r#"{"mcpServers":{"radius":{"command":"radius"}}}"#).unwrap();
+
+    let kimi_cfg = fake_home.join(".kimi-code/mcp.json");
+    fs::write(&kimi_cfg, r#"{"mcpServers":{}}"#).unwrap();
+
+    let mut cmd = Command::new(BIN);
+    cmd.env("HERDR_CONFIG_PATH", "/nonexistent/lightty-test/config.toml")
+        .env("HOME", &fake_home)
+        .env("LIGHTTY_CONFIG_PATH", fake_home.join(".config/lightty/config.json"))
+        .env(
+            "LIGHTTY_CANVAS_PROVIDERS_CONFIG",
+            fake_home.join(".config/lightty/canvas-providers.json"),
+        )
+        .env("LIGHTTY_CANVAS_MCP_BIN", &fake_bin)
+        .env("PATH", "/usr/bin:/bin");
+    let mut h = Client::start(cmd);
+
+    let LighttySettings(initial) = h.call(GetLighttySettings) else {
+        panic!("expected LighttySettings");
+    };
+    assert_eq!(initial.canvas_mcp_bin, fake_bin.display().to_string());
+    assert_eq!(initial.canvas_mcp_agents.len(), 5);
+    fn by_id<'a>(
+        list: &'a [protocol::CanvasMcpAgentStatus],
+        id: &str,
+    ) -> &'a protocol::CanvasMcpAgentStatus {
+        list.iter()
+            .find(|a| a.id == id)
+            .unwrap_or_else(|| panic!("missing agent {id}"))
+    }
+    assert!(by_id(&initial.canvas_mcp_agents, "claude").detected);
+    assert!(!by_id(&initial.canvas_mcp_agents, "claude").enabled);
+    assert!(by_id(&initial.canvas_mcp_agents, "codex").detected);
+    assert!(by_id(&initial.canvas_mcp_agents, "codex").enabled);
+    assert!(!by_id(&initial.canvas_mcp_agents, "agy").enabled);
+    assert!(!by_id(&initial.canvas_mcp_agents, "pi").enabled);
+    assert!(!by_id(&initial.canvas_mcp_agents, "kimi").enabled);
+
+    // 勾选 claude / agy / pi / kimi，取消勾选 codex
+    let LighttySettings(updated) = h.call(SaveLighttySettings(protocol::SaveLighttySettingsInput {
+        canvas_mcp_agents: Some(vec![
+            "claude".into(),
+            "agy".into(),
+            "pi".into(),
+            "kimi".into(),
+        ]),
+        ..Default::default()
+    })) else {
+        panic!("expected LighttySettings after toggle");
+    };
+    assert!(by_id(&updated.canvas_mcp_agents, "claude").enabled);
+    assert!(!by_id(&updated.canvas_mcp_agents, "codex").enabled);
+    assert!(by_id(&updated.canvas_mcp_agents, "agy").enabled);
+    assert!(by_id(&updated.canvas_mcp_agents, "pi").enabled);
+    assert!(by_id(&updated.canvas_mcp_agents, "kimi").enabled);
+
+    let claude_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
+    assert_eq!(claude_json["numStartups"], 42);
+    assert_eq!(claude_json["mcpServers"]["keep-me"]["command"], "/bin/echo");
+    assert_eq!(
+        claude_json["mcpServers"]["lightty-canvas"]["command"],
+        fake_bin.display().to_string()
+    );
+
+    let codex_text = fs::read_to_string(&codex_cfg).unwrap();
+    assert!(codex_text.contains("# top comment"));
+    assert!(codex_text.contains("[mcp_servers.other]"));
+    assert!(codex_text.contains("[mcp_servers.after]"));
+    assert!(!codex_text.contains("lightty-canvas"));
+
+    for p in [&agy_cfg, &pi_cfg, &kimi_cfg] {
+        let j: serde_json::Value = serde_json::from_str(&fs::read_to_string(p).unwrap()).unwrap();
+        assert_eq!(
+            j["mcpServers"]["lightty-canvas"]["command"],
+            fake_bin.display().to_string(),
+            "expected lightty-canvas in {}",
+            p.display()
+        );
+    }
+
+    // 全部取消勾选，再重新勾选 codex：验证 JSON 删除干净且 TOML 正确追加
+    let LighttySettings(codex_only) =
+        h.call(SaveLighttySettings(protocol::SaveLighttySettingsInput {
+            canvas_mcp_agents: Some(vec!["codex".into()]),
+            ..Default::default()
+        }))
+    else {
+        panic!("expected LighttySettings");
+    };
+    assert!(!by_id(&codex_only.canvas_mcp_agents, "claude").enabled);
+    assert!(by_id(&codex_only.canvas_mcp_agents, "codex").enabled);
+    let claude_after: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&claude_cfg).unwrap()).unwrap();
+    assert!(claude_after["mcpServers"].get("lightty-canvas").is_none());
+    assert_eq!(claude_after["mcpServers"]["keep-me"]["command"], "/bin/echo");
+    let codex_after = fs::read_to_string(&codex_cfg).unwrap();
+    assert!(codex_after.contains("[mcp_servers.lightty-canvas]"));
+    assert!(codex_after.contains(&fake_bin.display().to_string()));
 
     h.close();
 }

@@ -221,6 +221,13 @@ export interface HerdrRailInstallInput {
   model?: string;
   fallbacks?: string;
 }
+export interface CanvasMcpAgentStatus {
+  id: string;
+  name: string;
+  config_path: string;
+  detected: boolean;
+  enabled: boolean;
+}
 export interface LighttySettings {
   canvas_providers_path: string;
   config_path: string;
@@ -232,7 +239,8 @@ export interface LighttySettings {
   has_video_api_key: boolean;
   default_image_provider: string;
   default_video_provider: string;
-  mcp_servers: string[];
+  canvas_mcp_bin: string;
+  canvas_mcp_agents: CanvasMcpAgentStatus[];
   default_root: string;
   claude_dir: string;
   singbox_log: string;
@@ -249,6 +257,7 @@ export interface SaveLighttySettingsInput {
   videoModel?: string;
   defaultImageProvider?: string;
   defaultVideoProvider?: string;
+  canvasMcpAgents?: string[];
   defaultRoot?: string;
   claudeDir?: string;
   singboxLog?: string;
@@ -306,6 +315,7 @@ export interface Operations {
       video_model?: string;
       default_image_provider?: string;
       default_video_provider?: string;
+      canvas_mcp_agents?: string[];
       default_root?: string;
       claude_dir?: string;
       singbox_log?: string;

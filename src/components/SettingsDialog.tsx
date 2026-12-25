@@ -46,6 +46,7 @@ export function SettingsDialog({ store }: { store: WorkspaceStore }) {
   const [videoBaseUrl, setVideoBaseUrl] = useState(DEFAULT_FINECAT_BASE);
   const [videoApiKey, setVideoApiKey] = useState("");
   const [videoModel, setVideoModel] = useState(DEFAULT_VIDEO_MODEL);
+  const [canvasMcpAgents, setCanvasMcpAgents] = useState<string[]>([]);
 
   // Tab 3: Workbench & Claude audit optional overrides
   const [defaultRoot, setDefaultRoot] = useState("");
@@ -74,6 +75,7 @@ export function SettingsDialog({ store }: { store: WorkspaceStore }) {
     if (!next.has_image_api_key && next.has_video_api_key) {
       setShareApiKey(false);
     }
+    setCanvasMcpAgents(next.canvas_mcp_agents.filter((a) => a.enabled).map((a) => a.id));
     setDefaultRoot(next.default_root);
     setClaudeDir(next.claude_dir);
     setMonthlyCost(next.monthly_fixed_cost_usd);
@@ -177,6 +179,7 @@ export function SettingsDialog({ store }: { store: WorkspaceStore }) {
         videoBaseUrl,
         videoApiKey: effectiveVideoKey,
         videoModel,
+        canvasMcpAgents,
       });
       applyLighttySettings(saved);
       setImageApiKey("");
@@ -214,6 +217,12 @@ export function SettingsDialog({ store }: { store: WorkspaceStore }) {
     } finally {
       setBusy(false);
     }
+  }
+
+  function toggleAgentMcp(agentId: string, checked: boolean) {
+    setCanvasMcpAgents((prev) =>
+      checked ? (prev.includes(agentId) ? prev : [...prev, agentId]) : prev.filter((id) => id !== agentId),
+    );
   }
 
   const missingDeps = railStatus?.missing_deps ?? [];
@@ -552,17 +561,36 @@ export function SettingsDialog({ store }: { store: WorkspaceStore }) {
             </datalist>
           </label>
 
-          <div className="rail-status-list">
-            <div className="rail-status-row">
-              <span>{t.settingsMcpServers}</span>
-              <small title={settings?.canvas_providers_path ?? ""}>
-                {loading
-                  ? t.loading
-                  : settings?.mcp_servers.length
-                    ? settings.mcp_servers.join(", ")
-                    : t.settingsMcpNone}
+          <div className="settings-section-head">
+            <span>{t.settingsCanvasMcpSection}</span>
+            {settings?.canvas_mcp_bin && (
+              <small className="is-ok" title={settings.canvas_mcp_bin}>
+                lightty-canvas-mcp
               </small>
-            </div>
+            )}
+          </div>
+          <small className="rail-hint">{t.settingsCanvasMcpHint}</small>
+          {!loading && settings && !settings.canvas_mcp_bin && (
+            <small className="rail-hint settings-warn-text">{t.settingsCanvasMcpMissingBin}</small>
+          )}
+          <div className="settings-agent-list">
+            {(settings?.canvas_mcp_agents ?? []).map((agent) => {
+              const checked = canvasMcpAgents.includes(agent.id);
+              return (
+                <label key={agent.id} className="rail-check settings-agent-row" title={agent.config_path}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    disabled={busy || loading}
+                    onChange={(e) => toggleAgentMcp(agent.id, e.target.checked)}
+                  />
+                  <span className="settings-agent-name">{agent.name}</span>
+                  <small className={agent.detected ? "is-detected" : undefined}>
+                    {agent.detected ? t.settingsCanvasMcpDetected : t.settingsCanvasMcpNotDetected}
+                  </small>
+                </label>
+              );
+            })}
           </div>
 
           {error && <div role="alert">{error}</div>}
