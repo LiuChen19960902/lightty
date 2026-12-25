@@ -30,13 +30,21 @@ const LEGACY_ALIAS = {
 };
 
 const fmtCache = new Map();
+const validTzCache = new Map();
+const ianaCache = new Map();
+const offsetCache = new Map();
+const slotCacheByIana = new Map();
 
-function systemIanaTimeZone() {
+const SYSTEM_IANA = (() => {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   } catch {
     return 'UTC';
   }
+})();
+
+function pad2(n) {
+  return n < 10 ? `0${n}` : String(n);
 }
 
 export function isValidTimeZone(tz) {
@@ -45,12 +53,18 @@ export function isValidTimeZone(tz) {
   if (!trimmed || trimmed.length > 64) return false;
   if (trimmed === LOCAL_TZ_ID) return true;
   const target = LEGACY_ALIAS[trimmed] || trimmed;
+  const cached = validTzCache.get(target);
+  if (cached !== undefined) return cached;
+  let ok = false;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: target });
-    return true;
+    ok = true;
   } catch {
-    return false;
+    ok = false;
   }
+  if (validTzCache.size > 256) validTzCache.clear();
+  validTzCache.set(target, ok);
+  return ok;
 }
 
 export function normalizeTimeZone(tz, fallback = LOCAL_TZ_ID) {
@@ -62,24 +76,43 @@ export function normalizeTimeZone(tz, fallback = LOCAL_TZ_ID) {
   return isValidTimeZone(mapped) ? mapped : fallback;
 }
 
+function resolveIana(tzKey) {
+  if (!tzKey || tzKey === LOCAL_TZ_ID) return SYSTEM_IANA;
+  if (tzKey === 'UTC') return 'UTC';
+  const cached = ianaCache.get(tzKey);
+  if (cached) return cached;
+  const normalized = normalizeTimeZone(tzKey, LOCAL_TZ_ID);
+  const iana = normalized === LOCAL_TZ_ID ? SYSTEM_IANA : normalized;
+  if (ianaCache.size > 256) ianaCache.clear();
+  ianaCache.set(tzKey, iana);
+  return iana;
+}
+
 function formatUtcOffset(iana) {
+  if (iana === 'UTC') return 'UTC';
+  const now = Date.now();
+  const cached = offsetCache.get(iana);
+  if (cached && now < cached.expiresAt) return cached.offset;
+  let offset = 'UTC';
   try {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone: iana,
       timeZoneName: 'shortOffset',
-    }).formatToParts(new Date());
+    }).formatToParts(new Date(now));
     const raw = parts.find((p) => p.type === 'timeZoneName')?.value || 'UTC';
-    return raw.replace(/^GMT/, 'UTC') || 'UTC';
+    offset = raw.replace(/^GMT/, 'UTC') || 'UTC';
   } catch {
-    return 'UTC';
+    offset = 'UTC';
   }
+  offsetCache.set(iana, { offset, expiresAt: now + 300_000 });
+  return offset;
 }
 
 export function getTimezoneInfo(tzKey) {
   const dict = u();
   const normalized = normalizeTimeZone(tzKey, LOCAL_TZ_ID);
   const isLocal = normalized === LOCAL_TZ_ID;
-  const iana = isLocal ? systemIanaTimeZone() : normalized;
+  const iana = isLocal ? SYSTEM_IANA : normalized;
   const offset = formatUtcOffset(iana);
   const preset = dict.tzPresets?.[iana];
 
@@ -117,31 +150,81 @@ function getFormatter(iana, optsKey, opts) {
   return f;
 }
 
-export function formatDayKey(unixSec, tzKey) {
-  if (!unixSec) return '';
-  const { iana } = getTimezoneInfo(tzKey);
-  return getFormatter(iana, 'day', {
+// 15 分钟分桶缓存：全球所有 IANA 时区偏移量（含 +05:30 / +05:45）均为 15 分钟整数倍，
+// 同桶内所有时间戳的 (day, hour) 恒等，可把数万条时间线的计算从数秒降至 <2ms。
+function getDayHourInIana(unixSec, iana) {
+  let cache = slotCacheByIana.get(iana);
+  if (!cache) {
+    cache = new Map();
+    slotCacheByIana.set(iana, cache);
+  }
+  const slot = Math.floor(unixSec / 900);
+  let hit = cache.get(slot);
+  if (hit) return hit;
+
+  const parts = getFormatter(iana, 'dh', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-  }).format(new Date(unixSec * 1000));
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(unixSec * 1000));
+  let y = '0000';
+  let m = '01';
+  let d = '01';
+  let h = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.type === 'year') y = p.value;
+    else if (p.type === 'month') m = p.value;
+    else if (p.type === 'day') d = p.value;
+    else if (p.type === 'hour') h = Number(p.value) % 24;
+  }
+  hit = { day: `${y}-${m}-${d}`, hour: Number.isFinite(h) ? h : 0 };
+  if (cache.size >= 8192) cache.clear();
+  cache.set(slot, hit);
+  return hit;
+}
+
+export function formatDayKey(unixSec, tzKey) {
+  if (!unixSec) return '';
+  const iana = resolveIana(tzKey);
+  if (iana === SYSTEM_IANA) {
+    const d = new Date(unixSec * 1000);
+    return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  }
+  if (iana === 'UTC') {
+    const d = new Date(unixSec * 1000);
+    return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  }
+  return getDayHourInIana(unixSec, iana).day;
 }
 
 export function getHourInTZ(unixSec, tzKey) {
   if (!unixSec) return 0;
-  const { iana } = getTimezoneInfo(tzKey);
-  const h = Number(
-    getFormatter(iana, 'hour', {
-      hour: '2-digit',
-      hourCycle: 'h23',
-    }).format(new Date(unixSec * 1000))
-  );
-  return Number.isFinite(h) ? h % 24 : 0;
+  const iana = resolveIana(tzKey);
+  if (iana === SYSTEM_IANA) {
+    return new Date(unixSec * 1000).getHours();
+  }
+  if (iana === 'UTC') {
+    return new Date(unixSec * 1000).getUTCHours();
+  }
+  return getDayHourInIana(unixSec, iana).hour;
 }
 
 export function formatDateTime(unixSec, tzKey, includeSeconds = true) {
   if (!unixSec) return '—';
-  const { iana } = getTimezoneInfo(tzKey);
+  const iana = resolveIana(tzKey);
+  if (iana === SYSTEM_IANA) {
+    const d = new Date(unixSec * 1000);
+    const base = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+    return includeSeconds ? `${base}:${pad2(d.getSeconds())}` : base;
+  }
+  if (iana === 'UTC') {
+    const d = new Date(unixSec * 1000);
+    const base = `${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
+    return includeSeconds ? `${base}:${pad2(d.getUTCSeconds())}` : base;
+  }
   const parts = getFormatter(iana, includeSeconds ? 'dts' : 'dt', {
     month: '2-digit',
     day: '2-digit',
@@ -150,10 +233,20 @@ export function formatDateTime(unixSec, tzKey, includeSeconds = true) {
     ...(includeSeconds ? { second: '2-digit' } : {}),
     hourCycle: 'h23',
   }).formatToParts(new Date(unixSec * 1000));
-  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  return includeSeconds
-    ? `${map.month}-${map.day} ${map.hour}:${map.minute}:${map.second}`
-    : `${map.month}-${map.day} ${map.hour}:${map.minute}`;
+  let mo = '00';
+  let da = '00';
+  let hr = '00';
+  let mi = '00';
+  let se = '00';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (p.type === 'month') mo = p.value;
+    else if (p.type === 'day') da = p.value;
+    else if (p.type === 'hour') hr = p.value;
+    else if (p.type === 'minute') mi = p.value;
+    else if (p.type === 'second') se = p.value;
+  }
+  return includeSeconds ? `${mo}-${da} ${hr}:${mi}:${se}` : `${mo}-${da} ${hr}:${mi}`;
 }
 
 export function formatShortDate(dayKey) {

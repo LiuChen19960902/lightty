@@ -12,7 +12,7 @@ import {
   prefersReducedMotion,
   updateSegmentedThumb,
 } from './shared/motion.js';
-import { u } from './shared/i18n.js';
+import { getLang, u } from './shared/i18n.js';
 import { agentLogoHTML } from './shared/agent-icons.js';
 
 const AGENTS = ['codex', 'agy', 'pi', 'qoder', 'kimi'];
@@ -74,6 +74,10 @@ const state = {
   data: null,
   loading: false,
   loaded: false,
+  lastLoadedAt: 0,
+  renderedTz: '',
+  renderedLang: '',
+  dirty: false,
   tz: LOCAL_TZ_ID,
   range: 'today',       // today | 7d | 30d | all
   focusAgent: '',          // '' = all, or 'codex' | 'agy' | 'pi' | 'qoder' | 'kimi'
@@ -1407,6 +1411,10 @@ function render(data) {
   renderCachePanel(scopedAgents, allSurvivalMap, periodSurvivalMap);
   renderAgentModelsPanel(scopedAgents, allSurvivalMap);
 
+  state.renderedTz = state.tz;
+  state.renderedLang = getLang();
+  state.dirty = false;
+
   requestAnimationFrame(() => syncAllThumbs(prefersReducedMotion()));
 }
 
@@ -1415,13 +1423,22 @@ async function load(force = false) {
   state.loading = true;
   const loadEl = byID('rootLoading');
   const d = u();
-  loadEl.hidden = false;
-  loadEl.className = 'rt-status-bar is-loading tabular';
-  loadEl.textContent = force ? d.rtScanning : d.rtLoading;
+  if (!state.loaded || force) {
+    loadEl.hidden = false;
+    loadEl.className = 'rt-status-bar is-loading tabular';
+    loadEl.textContent = force ? d.rtScanning : d.rtLoading;
+  }
   try {
     const data = await call(force ? 'Refresh' : 'GetSummary', force);
     state.loaded = true;
-    render(data);
+    state.data = data;
+    state.lastLoadedAt = Date.now();
+    const isActive = byID('view-rootTokens')?.classList.contains('is-active');
+    if (isActive || !state.renderedTz) {
+      render(data);
+    } else {
+      state.dirty = true;
+    }
     loadEl.hidden = true;
     loadEl.textContent = '';
     return data;
@@ -1602,16 +1619,35 @@ export const RootTokenView = {
   activate(tz) {
     state.tz = tz || LOCAL_TZ_ID;
     requestAnimationFrame(() => syncAllThumbs(true));
-    if (state.loaded) render(state.data);
+    if (state.loaded) {
+      if (state.dirty || state.renderedTz !== state.tz || state.renderedLang !== getLang()) {
+        render(state.data);
+      }
+      if (Date.now() - state.lastLoadedAt < 60_000) {
+        return Promise.resolve(state.data);
+      }
+    }
     return load(false).catch(() => {});
   },
   setTimezone(tz) {
-    state.tz = tz || LOCAL_TZ_ID;
-    if (state.loaded) render(state.data);
+    const next = tz || LOCAL_TZ_ID;
+    if (next === state.tz) return;
+    state.tz = next;
+    if (state.loaded) {
+      if (byID('view-rootTokens')?.classList.contains('is-active')) {
+        render(state.data);
+      } else {
+        state.dirty = true;
+      }
+    }
   },
   setLang() {
     if (state.loaded) {
-      render(state.data);
+      if (byID('view-rootTokens')?.classList.contains('is-active')) {
+        render(state.data);
+      } else {
+        state.dirty = true;
+      }
     } else {
       const trendTitle = byID('rtTrendTitle');
       if (trendTitle) trendTitle.textContent = getRangeInfo(state.range).trendTitle;
@@ -1625,6 +1661,7 @@ export const RootTokenView = {
   },
   accept(data) {
     state.loaded = true;
+    state.lastLoadedAt = Date.now();
     render(data);
   },
 };

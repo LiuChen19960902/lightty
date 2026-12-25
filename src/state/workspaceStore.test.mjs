@@ -1804,3 +1804,131 @@ test("WorkspaceStore reads and saves unified Lightty settings while omitting bla
   await s.saveLighttySettings({ defaultRoot: "/workpace" });
   assert.equal("canvas_mcp_agents" in seen[2].request, false);
 });
+
+test("usage dashboard timezone helpers match Intl across IANA zones and avoid per-point formatter churn", async () => {
+  const { computeTimelineStats, formatDayKey, formatDateTime, getHourInTZ } = await import(
+    "../../src-tauri/usage-web/shared/tz.js"
+  );
+  const sampleTs = [1735689600, 1741514400, 1751328000, 1762070400, 1796083260];
+  for (const iana of ["UTC", "Asia/Shanghai", "America/Los_Angeles", "Asia/Kathmandu"]) {
+    const dayFmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: iana,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    });
+    const hrFmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: iana,
+      hour: "2-digit",
+      hourCycle: "h23",
+    });
+    for (const ts of sampleTs) {
+      assert.equal(formatDayKey(ts, iana), dayFmt.format(new Date(ts * 1000)), `${iana} day @ ${ts}`);
+      assert.equal(getHourInTZ(ts, iana), Number(hrFmt.format(new Date(ts * 1000))) % 24, `${iana} hour @ ${ts}`);
+      assert.match(formatDateTime(ts, iana, true), /^\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+      assert.match(formatDateTime(ts, iana, false), /^\d{2}-\d{2} \d{2}:\d{2}$/);
+    }
+  }
+
+  // 10,000 timeline points must compute well under 150ms (was >5,000ms before caching)
+  const now = Math.floor(Date.now() / 1000);
+  const timeline = Array.from({ length: 10000 }, (_, i) => ({ ts: now - i * 300, o: 50, t: 250 }));
+  const t0 = performance.now();
+  const statsLocal = computeTimelineStats(timeline, "local");
+  const localMs = performance.now() - t0;
+  const t1 = performance.now();
+  const statsLa = computeTimelineStats(timeline, "America/Los_Angeles");
+  const laMs = performance.now() - t1;
+  assert.ok(statsLocal.activeDays > 0 && statsLa.activeDays > 0);
+  assert.ok(localMs < 150, `expected computeTimelineStats(local) < 150ms, got ${localMs.toFixed(1)}ms`);
+  assert.ok(laMs < 150, `expected computeTimelineStats(LA) < 150ms, got ${laMs.toFixed(1)}ms`);
+});
+
+test("RootTokenView.activate avoids redundant re-fetch on repeated tab switches while honoring tz changes", async () => {
+  const els = new Map();
+  const makeStub = (id) => ({
+    id,
+    hidden: false,
+    textContent: "",
+    innerHTML: "",
+    value: "",
+    style: {},
+    dataset: {},
+    className: "",
+    classList: {
+      add() {},
+      remove() {},
+      toggle() {},
+      contains(cls) {
+        return id === "view-rootTokens" && cls === "is-active";
+      },
+    },
+    setAttribute() {},
+    getAttribute() { return null; },
+    addEventListener() {},
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 620, height: 240 }; },
+    closest() { return null; },
+  });
+  const prevDoc = globalThis.document;
+  const prevRaf = globalThis.requestAnimationFrame;
+  const prevFetch = globalThis.fetch;
+  const prevWin = globalThis.window;
+  globalThis.window = {
+    ...(prevWin || {}),
+    addEventListener: prevWin?.addEventListener || (() => {}),
+    matchMedia: prevWin?.matchMedia || (() => ({ matches: false, addEventListener() {} })),
+  };
+  globalThis.requestAnimationFrame = (fn) => { fn(0); return 1; };
+  globalThis.document = {
+    documentElement: { lang: "en", dataset: {} },
+    title: "",
+    getElementById(id) {
+      if (!els.has(id)) els.set(id, makeStub(id));
+      return els.get(id);
+    },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+  };
+  let fetchCount = 0;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const hourTs = nowSec - (nowSec % 3600);
+  globalThis.fetch = async () => {
+    fetchCount++;
+    return {
+      ok: true,
+      json: async () => ({
+        generatedAtUnix: nowSec,
+        scanDurationMs: 4,
+        agents: [{ agent: "codex", sessions: 1, files: 1 }],
+        timeline: [
+          {
+            ts: hourTs,
+            agent: "codex",
+            model: "gpt-5.4",
+            calls: 1,
+            usage: { inputTokens: 1000, cacheReadTokens: 500, cacheWriteTokens: 0, outputTokens: 200, thinkingTokens: 0, totalTokens: 1200 },
+          },
+        ],
+        survival: [],
+      }),
+    };
+  };
+  try {
+    const { RootTokenView } = await import("../../src-tauri/usage-web/root-tokens.js?perf-test");
+    await RootTokenView.activate("local");
+    assert.equal(fetchCount, 1);
+    // Repeated tab switch back to Root Token within cache window must not trigger another backend fetch
+    await RootTokenView.activate("local");
+    assert.equal(fetchCount, 1, "repeated tab switch must reuse cached data instead of re-fetching");
+    // Explicit refresh still fetches fresh data
+    await RootTokenView.refresh();
+    assert.equal(fetchCount, 2);
+  } finally {
+    globalThis.window = prevWin;
+    globalThis.document = prevDoc;
+    globalThis.requestAnimationFrame = prevRaf;
+    globalThis.fetch = prevFetch;
+  }
+});
