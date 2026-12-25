@@ -7,7 +7,7 @@ Herdr 右侧翻译栏插件（**只依赖 `herdr`，不依赖 Lightty**）。在
 ## 一键安装（推荐：自动装好 `herdr` + 插件 + 快捷键）
 
 **方式 A：在 Lightty 内一键安装（无需敲命令）**
-- 打开 Lightty 顶部工具栏的 **「翻译栏 / Translate」** 按钮，点一次 **「一键安装并保存」**，即可离线把内嵌插件释放到 WSL/远端 Linux 的 `~/.local/share/herdr-rail`、自动安装缺失的 `herdr`、写入 `Alt+E` 快捷键并安全保存 `0600` `.env`。
+- 打开 Lightty 顶部工具栏的 **「设置 / Settings」→「翻译栏」** 标签页，点一次 **「一键安装并保存」**，即可离线把内嵌插件释放到 WSL/远端 Linux 的 `~/.local/share/herdr-rail`、自动安装缺失的 `herdr`、写入 `Alt+E` 快捷键并安全保存 `0600` `.env`。
 - **安装完成后彻底脱离 Lightty**：即使关闭或卸载 Lightty，直接在任意终端运行 `herdr` 按 `Alt+E` 仍可正常使用。
 
 **方式 B：在任意 Linux / WSL2 终端一条命令安装**
@@ -45,7 +45,7 @@ TRANSLATE_MODEL="your-primary-model"
 TRANSLATE_MODEL_FALLBACKS="fallback-model-1,fallback-model-2"
 ```
 
-- `TRANSLATE_BASE_URL` 默认值为 `https://api.finecat.life`（无路径根地址会自动补全 `/v1/chat/completions`；若使用其他 OpenAI 兼容或 Gemini 接口直接替换即可）。
+- `TRANSLATE_BASE_URL` 默认值为 `https://api.finecat.life`（无路径根地址会自动补全 `/v1/chat/completions`；FineCat 站点目前未开放自助注册，如需开通 FineCat 站点使用权限可联系 **`1779596108`**，也可直接替换为其他 OpenAI 兼容或 Gemini 接口）。
 - 显式传入的环境变量优先级高于 `.env` 文件。
 - **英文提示词人设**：英文目标默认使用洛杉矶 K–12 教师人设（保留 Markdown 格式、技术细节与课堂自然口语）；如需替换为自定义英文人设，可写入 `${XDG_CONFIG_HOME:-$HOME/.config}/polyglot-llm/persona-en.txt` 或设置 `POLYGLOT_EN_PERSONA_FILE=/path/to/persona.txt`（仅作用于英文目标，不影响英译中与 `gloss` 模式；设 `POLYGLOT_EN_PERSONA_FILE=""` 可禁用默认覆盖文件）。
 - **思考强度与超时**：默认不发送 `reasoning_effort`（兼容 OpenAI `gpt-4.1-mini` / `gpt-4o` 等非推理模型）；如所用推理模型需要压低思考 token，可在 `.env` 中显式设置 `POLYGLOT_REASONING_EFFORT=none` 或 `low`。单次请求 `TRANSLATE_TIMEOUT`、回退链预算 `TRANSLATE_DEADLINE` 和 rail 整体超时 `RAIL_TRANSLATE_TIMEOUT` 默认均为 180 秒。
