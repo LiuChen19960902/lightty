@@ -1925,6 +1925,17 @@ test("RootTokenView.activate avoids redundant re-fetch on repeated tab switches 
     // Explicit refresh still fetches fresh data
     await RootTokenView.refresh();
     assert.equal(fetchCount, 2);
+
+    // Background preload fetches silently while hidden, then activate() renders with zero extra fetch
+    let activeTab = false;
+    els.get("view-rootTokens").classList.contains = (cls) => activeTab && cls === "is-active";
+    const { RootTokenView: FreshRoot } = await import("../../src-tauri/usage-web/root-tokens.js?preload-test");
+    const beforePreload = fetchCount;
+    await FreshRoot.preload("local");
+    assert.equal(fetchCount, beforePreload + 1);
+    activeTab = true;
+    await FreshRoot.activate("local");
+    assert.equal(fetchCount, beforePreload + 1, "activate after preload must render cached data with zero extra fetch");
   } finally {
     globalThis.window = prevWin;
     globalThis.document = prevDoc;

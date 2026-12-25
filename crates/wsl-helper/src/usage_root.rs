@@ -2,16 +2,18 @@ use crate::usage_time::{
     default_usage_dir, file_mtime_unix, home_dir_path, load_json, now_unix, null_as_default,
     parse_rfc3339_unix, save_json_atomic,
 };
+use serde::de::{self, Deserializer, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const MIN_CACHE_READ_FOR_SURVIVAL: i64 = 4096;
-const STORE_VERSION: i32 = 2;
+const STORE_VERSION: i32 = 3;
+const RECENT_SEEN_LIMIT: usize = 128;
 
 /// Preserves each agent's native token accounting; cached tokens may be a subset of input tokens, so TotalTokens cannot be back-computed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +52,10 @@ fn is_zero_usize(v: &usize) -> bool {
     *v == 0
 }
 
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Event {
     #[serde(default)]
@@ -62,6 +68,38 @@ pub struct Event {
     pub compacted: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub skip_survival: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastSurvivalEvent {
+    #[serde(default)]
+    pub ts: i64,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub usage: Usage,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FileHourUsage {
+    pub ts: i64,
+    pub model: String,
+    pub calls: usize,
+    pub usage: Usage,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSurvivalHour {
+    pub ts: i64,
+    pub model: String,
+    pub hits: [usize; 7],
+    pub misses: [usize; 7],
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub switch_misses: usize,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub comp_misses: usize,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -82,6 +120,7 @@ pub struct FileCursor {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileArchive {
     #[serde(default)]
     pub agent: String,
@@ -89,14 +128,97 @@ pub struct FileArchive {
     pub session: String,
     #[serde(default)]
     pub cursor: FileCursor,
-    #[serde(
-        default,
-        deserialize_with = "null_as_default",
-        skip_serializing_if = "HashMap::is_empty"
-    )]
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub first_ts: i64,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub last_ts: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_survival: Option<LastSurvivalEvent>,
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub hours: Vec<FileHourUsage>,
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub survival: Vec<FileSurvivalHour>,
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
+    pub recent_seen: Vec<String>,
+    /// Legacy v2 fields kept deserialize-only for lossless v2 -> v3 in-place upgrade and legacy unit tests.
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing)]
     pub seen: HashMap<String, bool>,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "null_as_default", skip_serializing)]
     pub events: Vec<Event>,
+}
+
+impl FileArchive {
+    fn has_seen(&self, key: &str) -> bool {
+        self.recent_seen.iter().rev().any(|k| k == key) || self.seen.contains_key(key)
+    }
+
+    fn mark_seen(&mut self, key: String) {
+        if self.recent_seen.len() >= RECENT_SEEN_LIMIT {
+            let drop_n = self.recent_seen.len() - RECENT_SEEN_LIMIT / 2;
+            self.recent_seen.drain(..drop_n);
+        }
+        self.recent_seen.push(key);
+    }
+
+    fn clear_data(&mut self) {
+        self.first_ts = 0;
+        self.last_ts = 0;
+        self.last_survival = None;
+        self.hours.clear();
+        self.survival.clear();
+        self.recent_seen.clear();
+        self.seen.clear();
+        self.events.clear();
+    }
+
+    fn record_event(&mut self, ev: &Event) {
+        if self.first_ts == 0 || ev.ts < self.first_ts {
+            self.first_ts = ev.ts;
+        }
+        if ev.ts > self.last_ts {
+            self.last_ts = ev.ts;
+        }
+        let hour = ev.ts - (ev.ts % 3600);
+        let model_name = if ev.model.is_empty() {
+            "unknown"
+        } else {
+            ev.model.as_str()
+        };
+        if let Some(slot) = self
+            .hours
+            .iter_mut()
+            .rev()
+            .find(|h| h.ts == hour && h.model == model_name)
+        {
+            slot.calls += 1;
+            slot.usage.add(ev.usage);
+        } else {
+            self.hours.push(FileHourUsage {
+                ts: hour,
+                model: model_name.to_owned(),
+                calls: 1,
+                usage: ev.usage,
+            });
+        }
+        apply_survival_event(&self.agent, ev, &mut self.last_survival, &mut self.survival);
+    }
+
+    fn upgrade_v2_to_v3(&mut self) {
+        if self.hours.is_empty() && !self.events.is_empty() {
+            let legacy_events = std::mem::take(&mut self.events);
+            for ev in &legacy_events {
+                self.record_event(ev);
+            }
+        } else {
+            self.events.clear();
+        }
+        if self.recent_seen.is_empty() && !self.seen.is_empty() {
+            for k in self.seen.keys().take(RECENT_SEEN_LIMIT) {
+                self.recent_seen.push(k.clone());
+            }
+        }
+        self.seen.clear();
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -248,42 +370,347 @@ struct ParsedLine {
     parent_id: String,
 }
 
-fn number(v: Option<&Value>) -> i64 {
-    match v {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .or_else(|| n.as_u64().map(|u| u as i64))
-            .or_else(|| n.as_f64().map(|f| f as i64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s.parse::<i64>().unwrap_or(0),
-        _ => 0,
-    }
-}
+#[derive(Default)]
+struct FlexI64(i64);
 
-fn object(v: Option<&Value>) -> Option<&Map<String, Value>> {
-    v.and_then(Value::as_object)
-}
-
-fn text<'a>(v: Option<&'a Value>) -> &'a str {
-    v.and_then(Value::as_str).unwrap_or("")
-}
-
-fn unix_time(v: Option<&Value>) -> i64 {
-    match v {
-        Some(Value::String(s)) => parse_rfc3339_unix(s).unwrap_or(0),
-        Some(Value::Number(n)) => {
-            if let Some(f) = n.as_f64() {
-                if f > 1e12 {
-                    (f as i64) / 1000
-                } else {
-                    f as i64
-                }
-            } else {
-                0
+impl<'de> Deserialize<'de> for FlexI64 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FlexI64Visitor;
+        impl<'de> Visitor<'de> for FlexI64Visitor {
+            type Value = FlexI64;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("integer, float, numeric string, or null")
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(FlexI64(v))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(FlexI64(v as i64))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(FlexI64(v as i64))
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(FlexI64(v.parse::<i64>().unwrap_or(0)))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(FlexI64(0))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(FlexI64(0))
             }
         }
-        _ => 0,
+        deserializer.deserialize_any(FlexI64Visitor)
     }
+}
+
+#[derive(Default)]
+struct FlexTs(i64);
+
+impl<'de> Deserialize<'de> for FlexTs {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FlexTsVisitor;
+        impl<'de> Visitor<'de> for FlexTsVisitor {
+            type Value = FlexTs;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("RFC3339 timestamp string, unix number, or null")
+            }
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(FlexTs(parse_rfc3339_unix(v).unwrap_or(0)))
+            }
+            fn visit_i64<E>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(FlexTs(if v > 1_000_000_000_000 { v / 1000 } else { v }))
+            }
+            fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
+                let n = v as i64;
+                Ok(FlexTs(if n > 1_000_000_000_000 { n / 1000 } else { n }))
+            }
+            fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(FlexTs(if v > 1e12 { (v as i64) / 1000 } else { v as i64 }))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(FlexTs(0))
+            }
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(FlexTs(0))
+            }
+        }
+        deserializer.deserialize_any(FlexTsVisitor)
+    }
+}
+
+fn de_opt_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    struct StrVisitor;
+    impl<'de> Visitor<'de> for StrVisitor {
+        type Value = String;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("string or ignored json value")
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(v.to_owned())
+        }
+        fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+            Ok(v)
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(String::new())
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+            Ok(String::new())
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
+            Ok(String::new())
+        }
+    }
+    deserializer.deserialize_any(StrVisitor)
+}
+
+#[derive(Deserialize, Default)]
+struct PiUsageRow {
+    #[serde(default)]
+    input: Option<FlexI64>,
+    #[serde(default)]
+    output: Option<FlexI64>,
+    #[serde(default, rename = "cacheRead")]
+    cache_read: Option<FlexI64>,
+    #[serde(default, rename = "cacheWrite")]
+    cache_write: Option<FlexI64>,
+    #[serde(default)]
+    reasoning: Option<FlexI64>,
+    #[serde(default, rename = "totalTokens")]
+    total_tokens: Option<FlexI64>,
+}
+
+impl PiUsageRow {
+    fn is_present(&self) -> bool {
+        self.input.is_some()
+            || self.output.is_some()
+            || self.cache_read.is_some()
+            || self.cache_write.is_some()
+            || self.reasoning.is_some()
+            || self.total_tokens.is_some()
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct PiMessageRow {
+    #[serde(default, deserialize_with = "de_opt_string")]
+    role: String,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    model: String,
+    #[serde(default, rename = "responseId", deserialize_with = "de_opt_string")]
+    response_id: String,
+    #[serde(default)]
+    usage: Option<PiUsageRow>,
+}
+
+#[derive(Deserialize, Default)]
+struct PiRow {
+    #[serde(default, rename = "type", deserialize_with = "de_opt_string")]
+    row_type: String,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    id: String,
+    #[serde(default, rename = "parentId", deserialize_with = "de_opt_string")]
+    parent_id: String,
+    #[serde(default, rename = "modelId", deserialize_with = "de_opt_string")]
+    model_id: String,
+    #[serde(default)]
+    timestamp: FlexTs,
+    #[serde(default)]
+    message: Option<PiMessageRow>,
+}
+
+#[derive(Deserialize, Default)]
+struct CodexTokenUsage {
+    #[serde(default)]
+    input_tokens: Option<FlexI64>,
+    #[serde(default)]
+    cached_input_tokens: Option<FlexI64>,
+    #[serde(default)]
+    cache_write_input_tokens: Option<FlexI64>,
+    #[serde(default)]
+    output_tokens: Option<FlexI64>,
+    #[serde(default)]
+    reasoning_output_tokens: Option<FlexI64>,
+    #[serde(default)]
+    total_tokens: Option<FlexI64>,
+}
+
+impl CodexTokenUsage {
+    fn is_present(&self) -> bool {
+        self.input_tokens.is_some()
+            || self.cached_input_tokens.is_some()
+            || self.cache_write_input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.reasoning_output_tokens.is_some()
+            || self.total_tokens.is_some()
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CodexInfoRow {
+    #[serde(default)]
+    last_token_usage: Option<CodexTokenUsage>,
+    #[serde(default)]
+    total_token_usage: Option<CodexTokenUsage>,
+}
+
+#[derive(Deserialize, Default)]
+struct CodexThreadSettings {
+    #[serde(default, deserialize_with = "de_opt_string")]
+    model: String,
+}
+
+#[derive(Deserialize, Default)]
+struct CodexPayloadRow {
+    #[serde(default, rename = "type", deserialize_with = "de_opt_string")]
+    payload_type: String,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    model: String,
+    #[serde(default)]
+    thread_settings: Option<CodexThreadSettings>,
+    #[serde(default)]
+    info: Option<CodexInfoRow>,
+}
+
+#[derive(Deserialize, Default)]
+struct CodexRow {
+    #[serde(default, rename = "type", deserialize_with = "de_opt_string")]
+    row_type: String,
+    #[serde(default)]
+    timestamp: FlexTs,
+    #[serde(default)]
+    payload: Option<CodexPayloadRow>,
+}
+
+#[derive(Deserialize, Default)]
+struct QoderUsageRow {
+    #[serde(default)]
+    input_tokens: Option<FlexI64>,
+    #[serde(default)]
+    output_tokens: Option<FlexI64>,
+    #[serde(default)]
+    cache_read_input_tokens: Option<FlexI64>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<FlexI64>,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    request_id: String,
+}
+
+impl QoderUsageRow {
+    fn is_present(&self) -> bool {
+        self.input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.cache_read_input_tokens.is_some()
+            || self.cache_creation_input_tokens.is_some()
+            || !self.request_id.is_empty()
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct QoderMessageRow {
+    #[serde(default, deserialize_with = "de_opt_string")]
+    model: String,
+    #[serde(default)]
+    usage: Option<QoderUsageRow>,
+}
+
+#[derive(Deserialize, Default)]
+struct QoderRow {
+    #[serde(default, rename = "type", deserialize_with = "de_opt_string")]
+    row_type: String,
+    #[serde(default)]
+    timestamp: FlexTs,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    uuid: String,
+    #[serde(default)]
+    message: Option<QoderMessageRow>,
+}
+
+#[derive(Deserialize, Default)]
+struct AgyRow {
+    #[serde(default, deserialize_with = "de_opt_string")]
+    model: String,
+    #[serde(default)]
+    input_tokens: Option<FlexI64>,
+    #[serde(default)]
+    cache_read_tokens: Option<FlexI64>,
+    #[serde(default)]
+    output_tokens: Option<FlexI64>,
+    #[serde(default)]
+    created_at: FlexTs,
+    #[serde(default)]
+    step_index: FlexI64,
+}
+
+#[derive(Deserialize, Default)]
+struct KimiUsageRow {
+    #[serde(default, rename = "inputOther")]
+    input_other: Option<FlexI64>,
+    #[serde(default, rename = "inputCacheRead")]
+    input_cache_read: Option<FlexI64>,
+    #[serde(default, rename = "inputCacheCreation")]
+    input_cache_creation: Option<FlexI64>,
+    #[serde(default)]
+    output: Option<FlexI64>,
+}
+
+impl KimiUsageRow {
+    fn is_present(&self) -> bool {
+        self.input_other.is_some()
+            || self.input_cache_read.is_some()
+            || self.input_cache_creation.is_some()
+            || self.output.is_some()
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct KimiRow {
+    #[serde(default, rename = "type", deserialize_with = "de_opt_string")]
+    row_type: String,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    model: String,
+    #[serde(default)]
+    time: FlexTs,
+    #[serde(default)]
+    usage: Option<KimiUsageRow>,
+}
+
+#[inline]
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    let nlen = needle.len();
+    if nlen == 0 || haystack.len() < nlen {
+        return false;
+    }
+    let first = needle[0];
+    let last = needle[nlen - 1];
+    let end = haystack.len() - nlen;
+    let mut i = 0;
+    while i <= end {
+        if haystack[i] == first && haystack[i + nlen - 1] == last && &haystack[i..i + nlen] == needle
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 fn usage_of(
@@ -313,157 +740,162 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
         line_id: String::new(),
         parent_id: String::new(),
     };
-    let Ok(Value::Object(row)) = serde_json::from_slice::<Value>(raw) else {
-        return result;
-    };
-
     let mut event: Option<Event> = None;
 
     match agent {
         "pi" => {
-            result.line_id = text(row.get("id")).to_owned();
-            result.parent_id = text(row.get("parentId")).to_owned();
-            let row_type = text(row.get("type"));
-            if row_type == "compaction" || row_type == "branch_summary" {
+            let Ok(row) = serde_json::from_slice::<PiRow>(raw) else {
+                return result;
+            };
+            result.line_id = row.id;
+            result.parent_id = row.parent_id;
+            if row.row_type == "compaction" || row.row_type == "branch_summary" {
                 result.compacted = true;
             }
-            if row_type == "model_change" {
-                let changed_model = text(row.get("modelId"));
-                if !changed_model.is_empty() {
-                    result.next_model = changed_model.to_owned();
-                }
+            if row.row_type == "model_change" && !row.model_id.is_empty() {
+                result.next_model = row.model_id;
             }
-            if let Some(message) = object(row.get("message"))
-                && let Some(usage) = object(message.get("usage"))
-                && !usage.is_empty()
+            if let Some(message) = row.message
+                && let Some(usage) = message.usage
+                && usage.is_present()
             {
-                let input = number(usage.get("input"));
-                let output = number(usage.get("output"));
-                let cache_read = number(usage.get("cacheRead"));
-                let cache_write = number(usage.get("cacheWrite"));
-                let mut total = number(usage.get("totalTokens"));
+                let input = usage.input.map_or(0, |v| v.0);
+                let output = usage.output.map_or(0, |v| v.0);
+                let cache_read = usage.cache_read.map_or(0, |v| v.0);
+                let cache_write = usage.cache_write.map_or(0, |v| v.0);
+                let reasoning = usage.reasoning.map_or(0, |v| v.0);
+                let mut total = usage.total_tokens.map_or(0, |v| v.0);
                 if total == 0 {
                     total = input + output + cache_read + cache_write;
                 }
-                let raw_model = text(message.get("model"));
-                if !raw_model.is_empty() {
-                    result.next_model = raw_model.to_owned();
+                if !message.model.is_empty() {
+                    result.next_model = message.model.clone();
                 }
-                let model = if !raw_model.is_empty() {
-                    raw_model.to_owned()
+                let model = if !message.model.is_empty() {
+                    message.model
                 } else if !result.next_model.is_empty() {
                     result.next_model.clone()
                 } else {
                     "unknown".to_owned()
                 };
                 event = Some(Event {
-                    ts: unix_time(row.get("timestamp")),
+                    ts: row.timestamp.0,
                     model,
-                    usage: usage_of(
-                        input,
-                        cache_read,
-                        cache_write,
-                        output,
-                        number(usage.get("reasoning")),
-                        total,
-                    ),
+                    usage: usage_of(input, cache_read, cache_write, output, reasoning, total),
                     compacted: false,
-                    skip_survival: text(message.get("role")) == "toolResult",
+                    skip_survival: message.role == "toolResult",
                 });
-                let resp_id = text(message.get("responseId"));
-                result.dedup_key = if !resp_id.is_empty() {
-                    resp_id.to_owned()
+                result.dedup_key = if !message.response_id.is_empty() {
+                    message.response_id
                 } else {
-                    text(row.get("id")).to_owned()
+                    result.line_id.clone()
                 };
             }
         }
         "codex" => {
-            let row_type = text(row.get("type"));
-            let payload = object(row.get("payload"));
-            let payload_type = payload.map(|p| text(p.get("type"))).unwrap_or("");
-            if row_type == "compacted"
-                || (row_type == "response_item" && payload_type == "compaction")
+            // 字节级快速过滤：跳过 90%+ 不含用量/模型/压缩标记的巨型工具输出行
+            if !contains_bytes(raw, b"last_token_usage")
+                && !contains_bytes(raw, b"\"model\"")
+                && !contains_bytes(raw, b"compacted")
+                && !contains_bytes(raw, b"compaction")
+            {
+                return result;
+            }
+            let Ok(row) = serde_json::from_slice::<CodexRow>(raw) else {
+                return result;
+            };
+            let payload_type = row
+                .payload
+                .as_ref()
+                .map(|p| p.payload_type.as_str())
+                .unwrap_or("");
+            if row.row_type == "compacted"
+                || (row.row_type == "response_item" && payload_type == "compaction")
                 || payload_type == "context_compacted"
             {
                 result.compacted = true;
             }
-            if let Some(p) = payload {
-                let direct_model = text(p.get("model"));
-                let settings_model = object(p.get("thread_settings"))
-                    .map(|s| text(s.get("model")))
-                    .unwrap_or("");
-                let model = if !direct_model.is_empty() {
-                    direct_model
+            if let Some(p) = row.payload {
+                let model = if !p.model.is_empty() {
+                    p.model
                 } else {
-                    settings_model
+                    p.thread_settings.map(|s| s.model).unwrap_or_default()
                 };
                 if !model.is_empty() {
-                    result.next_model = model.to_owned();
+                    result.next_model = model;
                 }
-            }
-            if let Some(info) = payload.and_then(|p| object(p.get("info")))
-                && let Some(usage) = object(info.get("last_token_usage"))
-                && !usage.is_empty()
-            {
-                let input = number(usage.get("input_tokens"));
-                let output = number(usage.get("output_tokens"));
-                let mut total = number(usage.get("total_tokens"));
-                if total == 0 {
-                    total = input + output;
-                }
-                let model = if result.next_model.is_empty() {
-                    "unknown".to_owned()
-                } else {
-                    result.next_model.clone()
-                };
-                event = Some(Event {
-                    ts: unix_time(row.get("timestamp")),
-                    model,
-                    usage: usage_of(
-                        input,
-                        number(usage.get("cached_input_tokens")),
-                        number(usage.get("cache_write_input_tokens")),
-                        output,
-                        number(usage.get("reasoning_output_tokens")),
-                        total,
-                    ),
-                    compacted: false,
-                    skip_survival: false,
-                });
-                if let Some(total_usage) = object(info.get("total_token_usage"))
-                    && !total_usage.is_empty()
+                if let Some(info) = p.info
+                    && let Some(usage) = info.last_token_usage
+                    && usage.is_present()
                 {
-                    result.dedup_key = format!(
-                        "tot:{}:{}:{}:{}",
-                        number(total_usage.get("input_tokens")),
-                        number(total_usage.get("cached_input_tokens")),
-                        number(total_usage.get("output_tokens")),
-                        number(total_usage.get("total_tokens")),
-                    );
+                    let input = usage.input_tokens.map_or(0, |v| v.0);
+                    let output = usage.output_tokens.map_or(0, |v| v.0);
+                    let mut total = usage.total_tokens.map_or(0, |v| v.0);
+                    if total == 0 {
+                        total = input + output;
+                    }
+                    let model = if result.next_model.is_empty() {
+                        "unknown".to_owned()
+                    } else {
+                        result.next_model.clone()
+                    };
+                    event = Some(Event {
+                        ts: row.timestamp.0,
+                        model,
+                        usage: usage_of(
+                            input,
+                            usage.cached_input_tokens.map_or(0, |v| v.0),
+                            usage.cache_write_input_tokens.map_or(0, |v| v.0),
+                            output,
+                            usage.reasoning_output_tokens.map_or(0, |v| v.0),
+                            total,
+                        ),
+                        compacted: false,
+                        skip_survival: false,
+                    });
+                    if let Some(total_usage) = info.total_token_usage
+                        && total_usage.is_present()
+                    {
+                        result.dedup_key = format!(
+                            "tot:{}:{}:{}:{}",
+                            total_usage.input_tokens.map_or(0, |v| v.0),
+                            total_usage.cached_input_tokens.map_or(0, |v| v.0),
+                            total_usage.output_tokens.map_or(0, |v| v.0),
+                            total_usage.total_tokens.map_or(0, |v| v.0),
+                        );
+                    }
                 }
             }
         }
         "qoder" => {
-            if text(row.get("type")) == "compaction" {
+            if !contains_bytes(raw, b"\"usage\"") && !contains_bytes(raw, b"compaction") {
+                return result;
+            }
+            let Ok(row) = serde_json::from_slice::<QoderRow>(raw) else {
+                return result;
+            };
+            if row.row_type == "compaction" {
                 result.compacted = true;
             }
-            if let Some(message) = object(row.get("message"))
-                && let Some(usage) = object(message.get("usage"))
-                && !usage.is_empty()
+            if let Some(message) = row.message
+                && let Some(usage) = message.usage
+                && usage.is_present()
             {
                 // Qoder's input_tokens already includes cache_read/cache_creation.
-                let input = number(usage.get("input_tokens"));
-                let output = number(usage.get("output_tokens"));
-                let model = text(message.get("model"));
-                let model = if model.is_empty() { "unknown" } else { model };
+                let input = usage.input_tokens.map_or(0, |v| v.0);
+                let output = usage.output_tokens.map_or(0, |v| v.0);
+                let model = if message.model.is_empty() {
+                    "unknown".to_owned()
+                } else {
+                    message.model
+                };
                 event = Some(Event {
-                    ts: unix_time(row.get("timestamp")),
-                    model: model.to_owned(),
+                    ts: row.timestamp.0,
+                    model,
                     usage: usage_of(
                         input,
-                        number(usage.get("cache_read_input_tokens")),
-                        number(usage.get("cache_creation_input_tokens")),
+                        usage.cache_read_input_tokens.map_or(0, |v| v.0),
+                        usage.cache_creation_input_tokens.map_or(0, |v| v.0),
                         output,
                         0,
                         input + output,
@@ -471,65 +903,75 @@ fn parse_line(agent: &str, raw: &[u8], current_model: &str, fallback_ts: i64) ->
                     compacted: false,
                     skip_survival: false,
                 });
-                let req_id = text(usage.get("request_id"));
-                result.dedup_key = if !req_id.is_empty() {
-                    req_id.to_owned()
+                result.dedup_key = if !usage.request_id.is_empty() {
+                    usage.request_id
                 } else {
-                    text(row.get("uuid")).to_owned()
+                    row.uuid
                 };
             }
         }
         "agy" => {
-            let raw_model = text(row.get("model"));
-            if !raw_model.is_empty() {
-                result.next_model = raw_model.to_owned();
+            if !contains_bytes(raw, b"input_tokens") && !contains_bytes(raw, b"\"model\"") {
+                return result;
             }
-            if row.contains_key("input_tokens") {
-                let input = number(row.get("input_tokens"));
-                let cache_read = number(row.get("cache_read_tokens"));
-                let output = number(row.get("output_tokens"));
-                let model = if !raw_model.is_empty() {
-                    raw_model.to_owned()
+            let Ok(row) = serde_json::from_slice::<AgyRow>(raw) else {
+                return result;
+            };
+            if !row.model.is_empty() {
+                result.next_model = row.model.clone();
+            }
+            if let Some(input_val) = row.input_tokens {
+                let input = input_val.0;
+                let cache_read = row.cache_read_tokens.map_or(0, |v| v.0);
+                let output = row.output_tokens.map_or(0, |v| v.0);
+                let model = if !row.model.is_empty() {
+                    row.model
                 } else if !result.next_model.is_empty() {
                     result.next_model.clone()
                 } else {
                     "unknown".to_owned()
                 };
                 event = Some(Event {
-                    ts: unix_time(row.get("created_at")),
+                    ts: row.created_at.0,
                     model,
                     usage: usage_of(input, cache_read, 0, output, 0, input + cache_read + output),
                     compacted: false,
                     skip_survival: false,
                 });
-                result.dedup_key = number(row.get("step_index")).to_string();
+                result.dedup_key = row.step_index.0.to_string();
             }
         }
         "kimi" => {
-            let row_type = text(row.get("type"));
-            if row_type == "context.apply_compaction" {
+            if !contains_bytes(raw, b"usage.record")
+                && !contains_bytes(raw, b"context.apply_compaction")
+            {
+                return result;
+            }
+            let Ok(row) = serde_json::from_slice::<KimiRow>(raw) else {
+                return result;
+            };
+            if row.row_type == "context.apply_compaction" {
                 result.compacted = true;
             }
             // Only read usage.record; usage inside step.end duplicates the same turn.
-            if row_type == "usage.record"
-                && let Some(usage) = object(row.get("usage"))
-                && !usage.is_empty()
+            if row.row_type == "usage.record"
+                && let Some(usage) = row.usage
+                && usage.is_present()
             {
-                let input = number(usage.get("inputOther"));
-                let cache_read = number(usage.get("inputCacheRead"));
-                let cache_write = number(usage.get("inputCacheCreation"));
-                let output = number(usage.get("output"));
-                let raw_model = text(row.get("model"));
-                let model = if !raw_model.is_empty() {
-                    raw_model
+                let input = usage.input_other.map_or(0, |v| v.0);
+                let cache_read = usage.input_cache_read.map_or(0, |v| v.0);
+                let cache_write = usage.input_cache_creation.map_or(0, |v| v.0);
+                let output = usage.output.map_or(0, |v| v.0);
+                let model = if !row.model.is_empty() {
+                    row.model
                 } else if !current_model.is_empty() {
-                    current_model
+                    current_model.to_owned()
                 } else {
-                    "unknown"
+                    "unknown".to_owned()
                 };
                 event = Some(Event {
-                    ts: unix_time(row.get("time")),
-                    model: model.to_owned(),
+                    ts: row.time.0,
+                    model,
                     usage: usage_of(
                         input,
                         cache_read,
@@ -588,6 +1030,32 @@ fn push_warning(warnings: &mut Vec<String>, msg: String) {
 }
 
 fn walk_source(dir: &Path, accept: AcceptRule, out: &mut Vec<PathBuf>, warnings: &mut Vec<String>) {
+    // Antigravity 的 transcript_full.jsonl 固定位于 <brain>/<conv-id>/.system_generated/logs/transcript_full.jsonl，
+    // 按一级会话目录直查，跳过数万个 steps/ 和 scratch/ 临时文件。
+    if matches!(accept, AcceptRule::AgyTranscript) {
+        let entries = match fs::read_dir(dir) {
+            Ok(it) => it,
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    push_warning(warnings, format!("{}: {err}", dir.display()));
+                }
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            let candidate = entry
+                .path()
+                .join(".system_generated/logs/transcript_full.jsonl");
+            if candidate.is_file() {
+                out.push(candidate);
+            }
+        }
+        return;
+    }
+
     let entries = match fs::read_dir(dir) {
         Ok(it) => it,
         Err(err) => {
@@ -614,6 +1082,14 @@ fn walk_source(dir: &Path, accept: AcceptRule, out: &mut Vec<PathBuf>, warnings:
             }
         };
         if ft.is_dir() {
+            if matches!(accept, AcceptRule::KimiWire)
+                && matches!(
+                    entry.file_name().to_str(),
+                    Some("cache" | "logs" | "tmp" | "tool-results")
+                )
+            {
+                continue;
+            }
             walk_source(&path, accept, out, warnings);
         } else if ft.is_file() && accept.matches(&path) {
             out.push(path);
@@ -629,8 +1105,7 @@ fn scan_file(source: &SourceConfig, path: &Path, archive: &mut FileArchive) -> R
     let mut changed = false;
     if archive.cursor.size > 0 && (size < archive.cursor.offset || size < archive.cursor.size) {
         // Discard prior contributions if the same path was truncated or recreated to prevent double counting.
-        archive.events.clear();
-        archive.seen.clear();
+        archive.clear_data();
         archive.cursor = FileCursor::default();
         changed = true;
     }
@@ -646,7 +1121,7 @@ fn scan_file(source: &SourceConfig, path: &Path, archive: &mut FileArchive) -> R
             .map_err(|e| e.to_string())?;
     }
 
-    let mut reader = BufReader::with_capacity(128 * 1024, file);
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
     let mut offset = archive.cursor.offset;
     let mut model = archive.cursor.model.clone();
     let mut pending_compact = archive.cursor.pending_compact;
@@ -682,16 +1157,16 @@ fn scan_file(source: &SourceConfig, path: &Path, archive: &mut FileArchive) -> R
             pending_compact = true;
         }
         if let Some(mut ev) = parsed.event {
-            let duplicate = !parsed.dedup_key.is_empty() && archive.seen.contains_key(&parsed.dedup_key);
+            let duplicate = !parsed.dedup_key.is_empty() && archive.has_seen(&parsed.dedup_key);
             if !duplicate {
                 if !parsed.dedup_key.is_empty() {
-                    archive.seen.insert(parsed.dedup_key, true);
+                    archive.mark_seen(parsed.dedup_key);
                 }
                 if pending_compact && ev.usage.total_tokens > 0 {
                     ev.compacted = true;
                     pending_compact = false;
                 }
-                archive.events.push(ev);
+                archive.record_event(&ev);
                 changed = true;
             }
         }
@@ -714,6 +1189,14 @@ fn scan_file(source: &SourceConfig, path: &Path, archive: &mut FileArchive) -> R
 fn load_store(cfg: &RootTokenConfig) -> (Store, bool) {
     match load_json::<Store>(&cfg.store_path) {
         Some(store) if store.version == STORE_VERSION => (store, false),
+        Some(mut store) if store.version == 2 => {
+            // 无损原地把 v2 明细存档预聚合为紧凑 v3，无需重扫历史大日志
+            for archive in store.files.values_mut() {
+                archive.upgrade_v2_to_v3();
+            }
+            store.version = STORE_VERSION;
+            (store, true)
+        }
         Some(_) => (
             Store {
                 version: STORE_VERSION,
@@ -733,11 +1216,21 @@ fn load_store(cfg: &RootTokenConfig) -> (Store, bool) {
     }
 }
 
-pub fn collect(cfg: &RootTokenConfig) -> Result<Snapshot, String> {
+fn collect_into_store(
+    cfg: &RootTokenConfig,
+    store_slot: &mut Option<Store>,
+) -> Result<(Snapshot, bool), String> {
     let started = Instant::now();
-    let (mut store, from_legacy) = load_store(cfg);
+    let mut changed = false;
+    if store_slot.is_none() {
+        let (loaded, upgraded) = load_store(cfg);
+        if upgraded || !cfg.store_path.exists() {
+            changed = true;
+        }
+        *store_slot = Some(loaded);
+    }
+    let store = store_slot.as_mut().expect("store initialized");
     let mut warnings = Vec::new();
-    let mut changed = from_legacy || !cfg.store_path.exists();
 
     for source in &cfg.sources {
         let mut paths = Vec::new();
@@ -748,9 +1241,7 @@ pub fn collect(cfg: &RootTokenConfig) -> Result<Snapshot, String> {
             let archive = store.files.entry(key).or_insert_with(|| FileArchive {
                 agent: source.agent.to_owned(),
                 session: session_for_file(source.agent, &path),
-                cursor: FileCursor::default(),
-                seen: HashMap::new(),
-                events: Vec::new(),
+                ..FileArchive::default()
             });
             match scan_file(source, &path, archive) {
                 Ok(file_changed) => {
@@ -765,13 +1256,19 @@ pub fn collect(cfg: &RootTokenConfig) -> Result<Snapshot, String> {
 
     store.updated_at_unix = now_unix();
     if changed && !cfg.store_path.as_os_str().is_empty() {
-        save_json_atomic(&cfg.store_path, &store).map_err(|e| e.to_string())?;
+        save_json_atomic(&cfg.store_path, store).map_err(|e| e.to_string())?;
     }
 
-    let mut snapshot = build_snapshot(&store);
+    let mut snapshot = build_snapshot(store);
     snapshot.scan_duration_ms = started.elapsed().as_millis() as i64;
     snapshot.warnings = warnings;
-    Ok(snapshot)
+    Ok((snapshot, changed))
+}
+
+#[cfg(test)]
+pub fn collect(cfg: &RootTokenConfig) -> Result<Snapshot, String> {
+    let mut store = None;
+    collect_into_store(cfg, &mut store).map(|(snap, _)| snap)
 }
 
 pub fn prompt_input_tokens(agent: &str, u: Usage) -> i64 {
@@ -820,6 +1317,90 @@ fn get_survival_bucket<'a>(
         })
 }
 
+fn get_file_survival_bucket<'a>(
+    out: &'a mut Vec<FileSurvivalHour>,
+    model: &str,
+    ts: i64,
+) -> &'a mut FileSurvivalHour {
+    let hour = ts - (ts % 3600);
+    if let Some(idx) = out
+        .iter()
+        .rposition(|s| s.ts == hour && s.model == model)
+    {
+        return &mut out[idx];
+    }
+    out.push(FileSurvivalHour {
+        ts: hour,
+        model: model.to_owned(),
+        ..FileSurvivalHour::default()
+    });
+    out.last_mut().expect("just pushed")
+}
+
+fn apply_survival_event(
+    agent: &str,
+    ev: &Event,
+    prev: &mut Option<LastSurvivalEvent>,
+    out: &mut Vec<FileSurvivalHour>,
+) {
+    if ev.skip_survival || ev.usage.total_tokens <= 0 {
+        return;
+    }
+    let curr_prompt = prompt_input_tokens(agent, ev.usage);
+    if curr_prompt <= 0 {
+        return;
+    }
+    if agent == "codex"
+        && let Some(p) = prev.as_ref()
+        && ev.usage == p.usage
+    {
+        return;
+    }
+    let Some(p) = prev.as_ref() else {
+        *prev = Some(LastSurvivalEvent {
+            ts: ev.ts,
+            model: ev.model.clone(),
+            usage: ev.usage,
+        });
+        return;
+    };
+
+    let dt = ev.ts - p.ts;
+    let prev_prompt = prompt_input_tokens(agent, p.usage);
+    let prev_cr = p.usage.cache_read_tokens;
+    let curr_cr = ev.usage.cache_read_tokens;
+    let model = if ev.model.is_empty() {
+        "unknown"
+    } else {
+        ev.model.as_str()
+    };
+
+    if dt >= 0 && prev_cr >= MIN_CACHE_READ_FOR_SURVIVAL {
+        let is_miss = curr_cr == 0 || curr_cr * 2 < prev_cr;
+        if is_known_model_switch(&p.model, &ev.model) {
+            if is_miss {
+                get_file_survival_bucket(out, model, ev.ts).switch_misses += 1;
+            }
+        } else if ev.compacted || (prev_prompt > 0 && curr_prompt * 100 < prev_prompt * 78) {
+            if is_miss {
+                get_file_survival_bucket(out, model, ev.ts).comp_misses += 1;
+            }
+        } else {
+            let idx = survival_bucket_index(dt);
+            if is_miss {
+                get_file_survival_bucket(out, model, ev.ts).misses[idx] += 1;
+            } else if curr_cr > 0 {
+                get_file_survival_bucket(out, model, ev.ts).hits[idx] += 1;
+            }
+        }
+    }
+    *prev = Some(LastSurvivalEvent {
+        ts: ev.ts,
+        model: ev.model.clone(),
+        usage: ev.usage,
+    });
+}
+
 fn record_session_survival(
     agent: &str,
     raw_events: &[Event],
@@ -828,56 +1409,27 @@ fn record_session_survival(
     if raw_events.len() < 2 {
         return;
     }
-    let mut prev: Option<&Event> = None;
+    let mut prev: Option<LastSurvivalEvent> = None;
+    let mut file_surv = Vec::new();
     for ev in raw_events {
-        if ev.skip_survival || ev.usage.total_tokens <= 0 {
-            continue;
-        }
-        let curr_prompt = prompt_input_tokens(agent, ev.usage);
-        if curr_prompt <= 0 {
-            continue;
-        }
-        if agent == "codex"
-            && let Some(p) = prev
-            && ev.usage == p.usage
-        {
-            continue;
-        }
-        let Some(p) = prev else {
-            prev = Some(ev);
-            continue;
-        };
+        apply_survival_event(agent, ev, &mut prev, &mut file_surv);
+    }
+    merge_file_survival(agent, &file_surv, out);
+}
 
-        let dt = ev.ts - p.ts;
-        let prev_prompt = prompt_input_tokens(agent, p.usage);
-        let prev_cr = p.usage.cache_read_tokens;
-        let curr_cr = ev.usage.cache_read_tokens;
-        let model = if ev.model.is_empty() {
-            "unknown"
-        } else {
-            ev.model.as_str()
-        };
-
-        if dt >= 0 && prev_cr >= MIN_CACHE_READ_FOR_SURVIVAL {
-            let is_miss = curr_cr == 0 || curr_cr * 2 < prev_cr;
-            if is_known_model_switch(&p.model, &ev.model) {
-                if is_miss {
-                    get_survival_bucket(out, agent, model, ev.ts).switch_misses += 1;
-                }
-            } else if ev.compacted || (prev_prompt > 0 && curr_prompt * 100 < prev_prompt * 78) {
-                if is_miss {
-                    get_survival_bucket(out, agent, model, ev.ts).comp_misses += 1;
-                }
-            } else {
-                let idx = survival_bucket_index(dt);
-                if is_miss {
-                    get_survival_bucket(out, agent, model, ev.ts).misses[idx] += 1;
-                } else if curr_cr > 0 {
-                    get_survival_bucket(out, agent, model, ev.ts).hits[idx] += 1;
-                }
-            }
+fn merge_file_survival(
+    agent: &str,
+    file_surv: &[FileSurvivalHour],
+    out: &mut HashMap<(String, String, i64), SurvivalHour>,
+) {
+    for fs in file_surv {
+        let bucket = get_survival_bucket(out, agent, &fs.model, fs.ts);
+        for i in 0..7 {
+            bucket.hits[i] += fs.hits[i];
+            bucket.misses[i] += fs.misses[i];
         }
-        prev = Some(ev);
+        bucket.switch_misses += fs.switch_misses;
+        bucket.comp_misses += fs.comp_misses;
     }
 }
 
@@ -896,7 +1448,8 @@ pub fn build_snapshot(store: &Store) -> Snapshot {
     let mut survival_hours: HashMap<(String, String, i64), SurvivalHour> = HashMap::new();
 
     for file in store.files.values() {
-        if file.events.is_empty() {
+        let has_preagg = !file.hours.is_empty();
+        if !has_preagg && file.events.is_empty() {
             continue;
         }
         let agent_entry = agents
@@ -912,46 +1465,89 @@ pub fn build_snapshot(store: &Store) -> Snapshot {
             .insert(file.session.clone());
         let agent_models = models.entry(file.agent.clone()).or_default();
 
-        for event in &file.events {
-            agent_entry.calls += 1;
-            agent_entry.usage.add(event.usage);
-            snapshot.total_calls += 1;
-            snapshot.totals.add(event.usage);
-            if agent_entry.first_ts == 0 || event.ts < agent_entry.first_ts {
-                agent_entry.first_ts = event.ts;
+        if has_preagg {
+            if file.first_ts > 0 && (agent_entry.first_ts == 0 || file.first_ts < agent_entry.first_ts)
+            {
+                agent_entry.first_ts = file.first_ts;
             }
-            if event.ts > agent_entry.last_ts {
-                agent_entry.last_ts = event.ts;
+            if file.last_ts > agent_entry.last_ts {
+                agent_entry.last_ts = file.last_ts;
             }
-            let model_name = if event.model.is_empty() {
-                "unknown"
-            } else {
-                event.model.as_str()
-            };
-            let mu = agent_models
-                .entry(model_name.to_owned())
-                .or_insert_with(|| ModelUsage {
-                    model: model_name.to_owned(),
-                    calls: 0,
-                    usage: Usage::default(),
-                });
-            mu.calls += 1;
-            mu.usage.add(event.usage);
+            for fh in &file.hours {
+                agent_entry.calls += fh.calls;
+                agent_entry.usage.add(fh.usage);
+                snapshot.total_calls += fh.calls;
+                snapshot.totals.add(fh.usage);
+                let model_name = if fh.model.is_empty() {
+                    "unknown"
+                } else {
+                    fh.model.as_str()
+                };
+                let mu = agent_models
+                    .entry(model_name.to_owned())
+                    .or_insert_with(|| ModelUsage {
+                        model: model_name.to_owned(),
+                        calls: 0,
+                        usage: Usage::default(),
+                    });
+                mu.calls += fh.calls;
+                mu.usage.add(fh.usage);
 
-            let hour = event.ts - (event.ts % 3600);
-            let hu = hours
-                .entry((file.agent.clone(), model_name.to_owned(), hour))
-                .or_insert_with(|| HourUsage {
-                    ts: hour,
-                    agent: file.agent.clone(),
-                    model: model_name.to_owned(),
-                    calls: 0,
-                    usage: Usage::default(),
-                });
-            hu.calls += 1;
-            hu.usage.add(event.usage);
+                let hu = hours
+                    .entry((file.agent.clone(), model_name.to_owned(), fh.ts))
+                    .or_insert_with(|| HourUsage {
+                        ts: fh.ts,
+                        agent: file.agent.clone(),
+                        model: model_name.to_owned(),
+                        calls: 0,
+                        usage: Usage::default(),
+                    });
+                hu.calls += fh.calls;
+                hu.usage.add(fh.usage);
+            }
+            merge_file_survival(&file.agent, &file.survival, &mut survival_hours);
+        } else {
+            for event in &file.events {
+                agent_entry.calls += 1;
+                agent_entry.usage.add(event.usage);
+                snapshot.total_calls += 1;
+                snapshot.totals.add(event.usage);
+                if agent_entry.first_ts == 0 || event.ts < agent_entry.first_ts {
+                    agent_entry.first_ts = event.ts;
+                }
+                if event.ts > agent_entry.last_ts {
+                    agent_entry.last_ts = event.ts;
+                }
+                let model_name = if event.model.is_empty() {
+                    "unknown"
+                } else {
+                    event.model.as_str()
+                };
+                let mu = agent_models
+                    .entry(model_name.to_owned())
+                    .or_insert_with(|| ModelUsage {
+                        model: model_name.to_owned(),
+                        calls: 0,
+                        usage: Usage::default(),
+                    });
+                mu.calls += 1;
+                mu.usage.add(event.usage);
+
+                let hour = event.ts - (event.ts % 3600);
+                let hu = hours
+                    .entry((file.agent.clone(), model_name.to_owned(), hour))
+                    .or_insert_with(|| HourUsage {
+                        ts: hour,
+                        agent: file.agent.clone(),
+                        model: model_name.to_owned(),
+                        calls: 0,
+                        usage: Usage::default(),
+                    });
+                hu.calls += 1;
+                hu.usage.add(event.usage);
+            }
+            record_session_survival(&file.agent, &file.events, &mut survival_hours);
         }
-        record_session_survival(&file.agent, &file.events, &mut survival_hours);
     }
 
     for name in ["pi", "codex", "qoder", "agy", "kimi"] {
@@ -993,6 +1589,7 @@ pub fn build_snapshot(store: &Store) -> Snapshot {
 
 pub struct RootTokenService {
     cfg: RootTokenConfig,
+    store: Option<Store>,
     cached_json: Option<String>,
 }
 
@@ -1000,6 +1597,7 @@ impl RootTokenService {
     pub fn new(cfg: RootTokenConfig) -> Self {
         Self {
             cfg,
+            store: None,
             cached_json: None,
         }
     }
@@ -1008,7 +1606,7 @@ impl RootTokenService {
         if !force_refresh && let Some(cached) = &self.cached_json {
             return Ok(cached.clone());
         }
-        let snap = collect(&self.cfg)?;
+        let (snap, _) = collect_into_store(&self.cfg, &mut self.store)?;
         let json = serde_json::to_string(&snap).map_err(|e| e.to_string())?;
         self.cached_json = Some(json.clone());
         Ok(json)
@@ -1018,6 +1616,7 @@ impl RootTokenService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use std::fs::OpenOptions;
     use std::io::Write;
     use tempfile::tempdir;
@@ -1159,8 +1758,29 @@ mod tests {
 
         let (loaded, _) = load_store(&cfg);
         let archived = loaded.files.get(&path.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(archived.events.len(), 1);
-        assert!(archived.events[0].compacted);
+        assert_eq!(archived.hours.len(), 1);
+        assert_eq!(archived.hours[0].calls, 1);
+        assert!(!archived.cursor.pending_compact);
+
+        // 追加一次带 5000 cacheRead 的轮次 + compaction + cacheRead=0 轮次，验证 comp_misses 精确记账
+        let mut f = OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(
+            f,
+            "{}",
+            concat!(
+                r#"{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":100,"output":20,"inputCacheRead":5000,"inputCacheCreation":0},"usageScope":"turn","time":1785212710000}"#,
+                "\n",
+                r#"{"type":"context.apply_compaction","time":1785212720000}"#,
+                "\n",
+                r#"{"type":"usage.record","model":"kimi-code/k3","usage":{"inputOther":5000,"output":20,"inputCacheRead":0,"inputCacheCreation":0},"usageScope":"turn","time":1785212725000}"#
+            )
+        )
+        .unwrap();
+        drop(f);
+        let snap2 = collect(&cfg).unwrap();
+        assert_eq!(snap2.total_calls, 3);
+        assert_eq!(snap2.survival.len(), 1);
+        assert_eq!(snap2.survival[0].comp_misses, 1);
 
         assert_eq!(session_for_file("kimi", &path), "session_abc");
         assert_eq!(
@@ -1593,11 +2213,116 @@ mod tests {
 
         let persisted: Value =
             serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
-        assert_eq!(persisted.get("version").and_then(Value::as_i64), Some(2));
+        assert_eq!(persisted.get("version").and_then(Value::as_i64), Some(3));
 
         // Second run must be idempotent without double-counting
         let second = collect(&cfg).unwrap();
         assert_eq!(second.total_calls, 1);
         assert_eq!(second.totals.total_tokens, 4100);
+    }
+
+    #[test]
+    fn v3_preaggregated_store_upgrades_v2_in_place_and_matches_exact_survival_across_appends() {
+        let root = tempdir().unwrap();
+        let store_dir = tempdir().unwrap();
+        let store_path = store_dir.path().join("root-token-store.json");
+
+        // 1. 构造一个带大量无关文件（steps/ 与 scratch/）的 agy 目录，验证只扫描目标 transcript_full.jsonl
+        let agy_dir = root.path().join("agy");
+        let conv = agy_dir.join("conv-1");
+        let transcript = conv.join(".system_generated/logs/transcript_full.jsonl");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        fs::create_dir_all(conv.join(".system_generated/steps/1")).unwrap();
+        fs::create_dir_all(conv.join("scratch")).unwrap();
+        fs::write(conv.join(".system_generated/steps/1/output.txt"), "noise").unwrap();
+        fs::write(conv.join("scratch/big.jsonl"), "{\"input_tokens\":999999}\n").unwrap();
+
+        let big_noise = format!(
+            "{{\"step_index\":0,\"type\":\"TOOL_OUTPUT\",\"output\":\"{}\"}}\n",
+            "x".repeat(256 * 1024)
+        );
+        let turn1 = "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-25T01:00:00Z\",\"model\":\"gemini-4-neon\",\"input_tokens\":1000,\"cache_read_tokens\":10000,\"output_tokens\":200}\n";
+        fs::write(&transcript, format!("{big_noise}{turn1}")).unwrap();
+
+        let cfg = RootTokenConfig {
+            store_path: store_path.clone(),
+            sources: vec![SourceConfig {
+                agent: "agy",
+                root: agy_dir.clone(),
+                accept: AcceptRule::AgyTranscript,
+            }],
+        };
+
+        let mut svc = RootTokenService::new(cfg.clone());
+        let json1 = svc.summary_json(false).unwrap();
+        let snap1: Snapshot = serde_json::from_str(&json1).unwrap();
+        assert_eq!(snap1.total_calls, 1);
+        assert_eq!(snap1.totals.total_tokens, 11200);
+
+        // 持久化后的 v3 store 不再保存明细 events 数组
+        let disk_raw: Value = serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+        assert_eq!(disk_raw["version"], 3);
+        let key = transcript.to_string_lossy().into_owned();
+        assert!(
+            disk_raw["files"][&key].get("events").is_none(),
+            "v3 store must not persist raw per-event arrays: {}",
+            disk_raw["files"][&key]
+        );
+
+        // 2. 增量追加第二条事件：仅靠 v3 持久化/内存中的 last_survival 必须精确命中 <1m 桶
+        let turn2 = "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-12-25T01:00:30Z\",\"model\":\"gemini-4-neon\",\"input_tokens\":500,\"cache_read_tokens\":11000,\"output_tokens\":150}\n";
+        let mut f = OpenOptions::new().append(true).open(&transcript).unwrap();
+        f.write_all(turn2.as_bytes()).unwrap();
+        drop(f);
+
+        let json2 = svc.summary_json(true).unwrap();
+        let snap2: Snapshot = serde_json::from_str(&json2).unwrap();
+        assert_eq!(snap2.total_calls, 2);
+        assert_eq!(snap2.totals.total_tokens, 22850);
+        let surv = snap2
+            .survival
+            .iter()
+            .find(|s| s.agent == "agy" && s.model == "gemini-4-neon")
+            .expect("expected survival bucket across incremental append");
+        assert_eq!(surv.hits[0], 1);
+        assert_eq!(surv.misses[0], 0);
+
+        // 3. 构造一个旧版 v2 store，验证原地无损升级为 v3（无需重读原日志文件）
+        let v2_store_path = store_dir.path().join("v2-upgrade.json");
+        let dummy_log = root.path().join("empty-codex");
+        fs::create_dir_all(&dummy_log).unwrap();
+        let v2_json = serde_json::json!({
+            "version": 2,
+            "updatedAtUnix": 1796083200,
+            "files": {
+                "/virtual/old-session.jsonl": {
+                    "agent": "codex",
+                    "session": "old-session",
+                    "cursor": { "size": 100, "modTimeUnix": 1796083200, "offset": 100 },
+                    "events": [
+                        { "ts": 1796083200, "model": "gpt-5.4", "usage": { "inputTokens": 10000, "cacheReadTokens": 8000, "cacheWriteTokens": 0, "outputTokens": 200, "thinkingTokens": 0, "totalTokens": 10200 } },
+                        { "ts": 1796083220, "model": "gpt-5.4", "usage": { "inputTokens": 10500, "cacheReadTokens": 9000, "cacheWriteTokens": 0, "outputTokens": 150, "thinkingTokens": 0, "totalTokens": 10650 } }
+                    ]
+                }
+            }
+        });
+        fs::write(&v2_store_path, serde_json::to_vec(&v2_json).unwrap()).unwrap();
+        let upgraded_snap = collect(&RootTokenConfig {
+            store_path: v2_store_path.clone(),
+            sources: vec![SourceConfig {
+                agent: "codex",
+                root: dummy_log,
+                accept: AcceptRule::SuffixJsonl,
+            }],
+        })
+        .unwrap();
+        assert_eq!(upgraded_snap.total_calls, 2);
+        assert_eq!(upgraded_snap.totals.total_tokens, 20850);
+        assert_eq!(upgraded_snap.survival.len(), 1);
+        assert_eq!(upgraded_snap.survival[0].hits[0], 1);
+        let upgraded_disk: Value =
+            serde_json::from_slice(&fs::read(&v2_store_path).unwrap()).unwrap();
+        assert_eq!(upgraded_disk["version"], 3);
+        assert!(upgraded_disk["files"]["/virtual/old-session.jsonl"].get("events").is_none());
     }
 }

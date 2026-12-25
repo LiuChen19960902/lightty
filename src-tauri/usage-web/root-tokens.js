@@ -1418,12 +1418,12 @@ function render(data) {
   requestAnimationFrame(() => syncAllThumbs(prefersReducedMotion()));
 }
 
-async function load(force = false) {
+async function load(force = false, { silent = false } = {}) {
   if (state.loading) return state.data;
   state.loading = true;
   const loadEl = byID('rootLoading');
   const d = u();
-  if (!state.loaded || force) {
+  if (!silent && (!state.loaded || force)) {
     loadEl.hidden = false;
     loadEl.className = 'rt-status-bar is-loading tabular';
     loadEl.textContent = force ? d.rtScanning : d.rtLoading;
@@ -1434,7 +1434,7 @@ async function load(force = false) {
     state.data = data;
     state.lastLoadedAt = Date.now();
     const isActive = byID('view-rootTokens')?.classList.contains('is-active');
-    if (isActive || !state.renderedTz) {
+    if (isActive) {
       render(data);
     } else {
       state.dirty = true;
@@ -1443,9 +1443,11 @@ async function load(force = false) {
     loadEl.textContent = '';
     return data;
   } catch (error) {
-    loadEl.hidden = false;
-    loadEl.className = 'rt-status-bar is-error tabular';
-    loadEl.textContent = u().rtLoadFailed(String(error?.message || error));
+    if (!silent) {
+      loadEl.hidden = false;
+      loadEl.className = 'rt-status-bar is-error tabular';
+      loadEl.textContent = u().rtLoadFailed(String(error?.message || error));
+    }
     throw error;
   } finally {
     state.loading = false;
@@ -1616,6 +1618,11 @@ if (typeof ResizeObserver === 'function' && trendStage) {
 window.addEventListener('resize', handleResize);
 
 export const RootTokenView = {
+  preload(tz) {
+    if (state.loaded || state.loading) return Promise.resolve(state.data);
+    state.tz = tz || LOCAL_TZ_ID;
+    return load(false, { silent: true }).catch(() => {});
+  },
   activate(tz) {
     state.tz = tz || LOCAL_TZ_ID;
     requestAnimationFrame(() => syncAllThumbs(true));

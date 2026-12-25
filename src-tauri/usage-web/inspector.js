@@ -1343,6 +1343,8 @@ async function init() {
     setTab('overview', true);
     const data = await api.getSummary();
     renderAll(data);
+    // 总览渲染完后在独立 RootTokenWorker 线程静默预热多 Agent Token，切页秒开
+    void RootTokenView.preload?.(state.tz);
   } catch (err) {
     els.topDot.classList.replace('is-safe', 'is-danger');
     els.topSub.textContent = u().loadFailed(String(err?.message || err));
