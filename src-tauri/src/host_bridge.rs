@@ -427,3 +427,57 @@ mod tests {
         assert!(dib_to_bmp(&[0u8; 10]).is_err());
     }
 }
+
+#[cfg(windows)]
+pub fn choose_download(
+    window: &tauri::WebviewWindow,
+    suggested: &str,
+) -> io::Result<std::path::PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::{
+        System::Ole::{OleInitialize, OleUninitialize},
+        UI::Controls::Dialogs::*,
+    };
+    let mut buffer = vec![0u16; 32768];
+    for (dst, ch) in buffer.iter_mut().zip(suggested.encode_utf16()) {
+        *dst = ch;
+    }
+    let extension = suggested.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let extension: Vec<u16> = extension.encode_utf16().chain([0]).collect();
+    let mut dialog = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: window.hwnd().map_err(io::Error::other)?.0,
+        lpstrFile: buffer.as_mut_ptr(),
+        nMaxFile: buffer.len() as u32,
+        lpstrDefExt: extension.as_ptr(),
+        Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT
+            | OFN_HIDEREADONLY | OFN_NOREADONLYRETURN,
+        ..Default::default()
+    };
+    // 在同一阻塞线程初始化和释放 OLE，窗口句柄及 UTF-16 缓冲区在整个调用期间有效。
+    let error = unsafe {
+        let initialized = OleInitialize(std::ptr::null()) >= 0;
+        let failed = GetSaveFileNameW(&mut dialog) == 0;
+        let error = failed.then(|| CommDlgExtendedError());
+        if initialized {
+            OleUninitialize();
+        }
+        error
+    };
+    match error {
+        Some(0) => Err(io::ErrorKind::Interrupted.into()),
+        Some(code) => Err(io::Error::other(format!("GetSaveFileNameW: {code:#x}"))),
+        None => {
+            let len = buffer.iter().position(|c| *c == 0).ok_or(io::ErrorKind::InvalidData)?;
+            Ok(OsString::from_wide(&buffer[..len]).into())
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn choose_download(
+    _window: &tauri::WebviewWindow,
+    _suggested: &str,
+) -> io::Result<std::path::PathBuf> {
+    Err(io::ErrorKind::Unsupported.into())
+}

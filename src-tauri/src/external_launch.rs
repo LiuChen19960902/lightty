@@ -151,7 +151,14 @@ fn explorer_arg(distro: &str, path: &str, is_dir: bool) -> io::Result<String> {
 }
 
 pub fn show_in_explorer(distro: &str, path: &GuestPosixPath, is_dir: bool) -> io::Result<()> {
-    let arg = explorer_arg(distro, path.as_str(), is_dir)?;
+    launch_explorer(explorer_arg(distro, path.as_str(), is_dir)?)
+}
+
+pub fn show_download(path: &std::path::Path) -> io::Result<()> {
+    launch_explorer(format!(r#"/select,"{}""#, path.display()))
+}
+
+fn launch_explorer(arg: String) -> io::Result<()> {
     #[cfg(windows)]
     {
         let mut cmd = Command::new(system_root().join("explorer.exe"));

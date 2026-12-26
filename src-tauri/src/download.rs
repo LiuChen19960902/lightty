@@ -3,7 +3,7 @@ use futures_util::TryStreamExt;
 use protocol::{DirEntryItem, EntryKind, GuestPosixPath, HelperRequest, HelperResponse};
 use std::{
     io::{self, Write},
-    path::Path,
+    path::PathBuf,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -172,10 +172,10 @@ pub struct Progress {
 pub async fn save(
     client: &HelperClient,
     source: &GuestPosixPath,
-    destination: &Path,
+    choose: impl FnOnce(&str) -> io::Result<PathBuf>,
     cancel: &CancellationToken,
     mut on_progress: impl FnMut(Progress),
-) -> io::Result<Progress> {
+) -> io::Result<(PathBuf, Progress)> {
     let transfer = async {
         if source.as_str()[1..]
             .split('/')
@@ -187,6 +187,21 @@ pub async fn save(
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let entry = stat(client, source).await?;
+        if !matches!(entry.kind, EntryKind::File | EntryKind::Directory) {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
+        let name = if portable_name(&entry.name) {
+            entry.name.as_str()
+        } else {
+            "download"
+        };
+        let suggested = if entry.kind == EntryKind::Directory {
+            format!("{name}.zip")
+        } else {
+            name.to_owned()
+        };
+        let destination = choose(&suggested)?;
+        let replace = destination.try_exists()?;
         let mut progress = Progress::default();
         let entries = match entry.kind {
             EntryKind::File => {
@@ -226,9 +241,9 @@ pub async fn save(
             }
         }
         tmp.as_file().sync_all()?;
-        Ok::<_, io::Error>((tmp, progress))
+        Ok::<_, io::Error>((tmp, destination, replace, progress))
     };
-    let (tmp, progress) = tokio::select! {
+    let (tmp, destination, replace, progress) = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
         result = transfer => result?,
@@ -236,15 +251,20 @@ pub async fn save(
     if cancel.is_cancelled() {
         return Err(io::ErrorKind::Interrupted.into());
     }
-    tmp.persist(destination)?;
-    Ok(progress)
+    // 保存窗口只对当时已经存在的文件确认了覆盖。
+    if replace {
+        tmp.persist(&destination)?;
+    } else {
+        tmp.persist_noclobber(&destination)?;
+    }
+    Ok((destination, progress))
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::helper_client::tests::{guest, mock_ssh};
-    use std::fs;
+    use std::{fs, path::Path};
 
     async fn remote(home: &Path) -> HelperClient {
         let host = "home".to_owned().try_into().unwrap();
@@ -262,7 +282,7 @@ mod tests {
         save(
             &client,
             &guest(&file),
-            &local,
+            |_| Ok(local.clone()),
             &CancellationToken::new(),
             |_| {},
         )
@@ -284,7 +304,7 @@ mod tests {
         let error = save(
             &client,
             &guest(&file),
-            &saved,
+            |_| Ok(saved.clone()),
             &CancellationToken::new(),
             |_| {},
         )
@@ -312,7 +332,7 @@ mod tests {
         save(
             &client,
             &guest(&folder),
-            &zip,
+            |_| Ok(zip.clone()),
             &CancellationToken::new(),
             |_| {},
         )
@@ -338,7 +358,7 @@ mod tests {
         let err = save(
             &client,
             &guest(&folder),
-            &zip,
+            |_| Ok(zip.clone()),
             &CancellationToken::new(),
             |_| {},
         )
@@ -359,10 +379,10 @@ mod tests {
         fs::write(folder.join("b"), b"bbb")?;
         fs::write(folder.join(".env"), b"excluded")?;
         let mut updates = vec![];
-        let result = save(
+        let (_, result) = save(
             &client,
             &guest(&folder),
-            &dir.path().join("out.zip"),
+            |_| Ok(dir.path().join("out.zip")),
             &CancellationToken::new(),
             |p| {
                 updates.push((p.written, p.total));
@@ -391,11 +411,17 @@ mod tests {
         let saved = out.join("existing");
         fs::write(&saved, "keep")?;
         let cancel = CancellationToken::new();
-        let err = save(&client, &guest(&source), &saved, &cancel, |p| {
-            if p.written > 4_200_000 {
-                cancel.cancel();
-            }
-        })
+        let err = save(
+            &client,
+            &guest(&source),
+            |_| Ok(saved.clone()),
+            &cancel,
+            |p| {
+                if p.written > 4_200_000 {
+                    cancel.cancel();
+                }
+            },
+        )
         .await
         .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
@@ -417,13 +443,19 @@ mod tests {
         let input = guest(&file);
         let dest = out.join("copy");
         let token = CancellationToken::new();
-        let download = save(&client, &input, &dest, &token, |p| {
-            if p.written > 0
-                && let Some(tx) = started.take()
-            {
-                let _ = tx.send(());
-            }
-        });
+        let download = save(
+            &client,
+            &input,
+            |_| Ok(dest.clone()),
+            &token,
+            |p| {
+                if p.written > 0
+                    && let Some(tx) = started.take()
+                {
+                    let _ = tx.send(());
+                }
+            },
+        );
         let (result, _) = tokio::join!(download, async {
             rx.await.unwrap();
             client.shutdown().await
@@ -441,22 +473,22 @@ mod tests {
         let file = dir.path().join("movie");
         let dest = dir.path().join("download");
         fs::File::create(&file)?.set_len(6_000_000)?;
+        let replacement = dir.path().join("replacement");
+        fs::write(&replacement, vec![42; 6_000_000])?;
+        fs::File::options()
+            .write(true)
+            .open(&replacement)?
+            .set_modified(std::time::UNIX_EPOCH)?;
         let mut changed = false;
         let result = save(
             &client,
             &guest(&file),
-            &dest,
+            |_| Ok(dest.clone()),
             &CancellationToken::new(),
             |p| {
                 if p.written > 0 && !changed {
                     changed = true;
-                    fs::write(&file, vec![42; 6_000_000]).unwrap();
-                    fs::File::options()
-                        .write(true)
-                        .open(&file)
-                        .unwrap()
-                        .set_modified(std::time::UNIX_EPOCH)
-                        .unwrap();
+                    fs::rename(&replacement, &file).unwrap();
                 }
             },
         )
@@ -464,6 +496,27 @@ mod tests {
         assert!(changed);
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
         assert!(!dest.exists());
+        client.shutdown().await
+    }
+
+    #[tokio::test]
+    async fn save_dialog_suggests_zip_and_cancel_stops_before_transfer() -> io::Result<()> {
+        let dir = tempfile::tempdir_in("/tmp")?;
+        let client = remote(dir.path()).await;
+        let folder = dir.path().join("照片 2026");
+        fs::create_dir(&folder)?;
+        let result = save(
+            &client,
+            &guest(&folder),
+            |name| {
+                assert_eq!(name, "照片 2026.zip");
+                Err(io::ErrorKind::Interrupted.into())
+            },
+            &CancellationToken::new(),
+            |_| panic!("保存窗口取消后不应开始传输"),
+        )
+        .await;
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
         client.shutdown().await
     }
 }

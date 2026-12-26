@@ -1,5 +1,6 @@
 use crate::{
     distro_discovery::{self, DistroInfo},
+    download,
     external_launch::{self, Selection},
     helper_client::{HelperClient, PtyInfo},
     host_bridge::{self, ClipboardContent},
@@ -15,6 +16,7 @@ use tauri::{
     ipc::{Channel, InvokeBody, InvokeResponseBody, Request},
 };
 use tokio::sync::{Mutex, oneshot};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Serialize)]
 struct DistroEvent {
@@ -38,6 +40,8 @@ pub struct Backend {
     remotes: Mutex<HashMap<String, Remote>>,
     active: Mutex<Option<Arc<HelperClient>>>,
     preview: PreviewServer,
+    download: Mutex<Option<(u32, CancellationToken)>>,
+    downloaded: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Backend {
@@ -46,6 +50,8 @@ impl Backend {
             active: Mutex::new(None),
             remotes: Mutex::default(),
             preview: PreviewServer::bind().await?,
+            download: Mutex::default(),
+            downloaded: Mutex::default(),
         })
     }
 
@@ -191,6 +197,9 @@ impl Backend {
     }
 
     pub async fn shutdown(&self) {
+        if let Some((_, token)) = self.download.lock().await.as_ref() {
+            token.cancel();
+        }
         self.preview.shutdown();
         if let Err(e) = self.disconnect().await {
             eprintln!("Failed to disconnect helper: {e}");
@@ -443,6 +452,80 @@ pub async fn show_in_explorer(
 ) -> Result<(), String> {
     state.local(&distro).await?;
     external_launch::show_in_explorer(&distro, &path, is_dir).map_err(message)
+}
+
+#[derive(Serialize)]
+pub struct SavedDownload {
+    name: String,
+    #[serde(flatten)]
+    progress: download::Progress,
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn download_remote(
+    window: tauri::WebviewWindow,
+    state: State<'_, Backend>,
+    target: String,
+    path: GuestPosixPath,
+    id: u32,
+    on_progress: Channel<download::Progress>,
+) -> Result<Option<SavedDownload>, String> {
+    if !target.starts_with("ssh://") {
+        return Err("Download requires a remote workspace".into());
+    }
+    let client = state.client(&target).await?;
+    let cancel = CancellationToken::new();
+    {
+        let mut job = state.download.lock().await;
+        if job.is_some() {
+            return Err("Download already in progress".into());
+        }
+        *job = Some((id, cancel.clone()));
+    }
+    // 窗口、磁盘写入和 ZIP 压缩均在阻塞线程上执行，文件流复用原来的 SSH 客户端。
+    let result = tokio::task::spawn_blocking(move || {
+        let mut last = None::<std::time::Instant>;
+        tokio::runtime::Handle::current().block_on(download::save(
+            &client,
+            &path,
+            |name| host_bridge::choose_download(&window, name),
+            &cancel,
+            |progress| {
+                if last.is_none_or(|t| t.elapsed().as_millis() >= 120) {
+                    last = Some(std::time::Instant::now());
+                    let _ = on_progress.send(progress);
+                }
+            },
+        ))
+    })
+    .await;
+    state.download.lock().await.take();
+    match result.map_err(|e| e.to_string())? {
+        Ok((path, progress)) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            *state.downloaded.lock().await = Some(path);
+            Ok(Some(SavedDownload { name, progress }))
+        }
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => Ok(None),
+        Err(e) => Err(message(e)),
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_download(state: State<'_, Backend>, id: u32) -> Result<(), String> {
+    if let Some((running, token)) = state.download.lock().await.as_ref()
+        && *running == id
+    {
+        token.cancel();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn show_download(state: State<'_, Backend>) -> Result<(), String> {
+    let saved = state.downloaded.lock().await;
+    let path = saved.as_deref().ok_or("No completed download")?;
+    external_launch::show_download(path).map_err(message)
 }
 
 #[tauri::command]

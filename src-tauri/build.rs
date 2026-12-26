@@ -22,6 +22,7 @@ fn main() {
 identifier = "allow-gateway"
 commands.allow = [
     "list_distros", "connect_distro", "disconnect_distro", "connect_remote", "disconnect_remote", "helper_request",
+    "download_remote", "cancel_download", "show_download",
     "pty_spawn", "pty_write", "pty_resize", "pty_ack", "pty_close",
     "plugin:__TAURI_CHANNEL__|fetch",
     "open_terminal", "show_in_explorer", "open_external_url",
