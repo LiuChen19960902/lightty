@@ -342,6 +342,8 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
   const [path, setPath] = useState(store.root);
   const { space, t } = store;
   const scroller = useRef<HTMLDivElement>(null);
+  const drag = useRef<{ pointerId: number; x: number; y: number; moved: boolean } | null>(null);
+  const dragLabel = useRef<HTMLSpanElement>(null);
   const lastAppliedScrollSeq = useRef(0);
   const [height, setHeight] = useState(0);
   const [offset, setOffset] = useState(space.treeOffset);
@@ -483,6 +485,7 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
         </form>
       </div>
       <Bookmarks store={store} onlyStars />
+      <span className="tree-drag-label" ref={dragLabel} aria-hidden="true" hidden />
       <div
         ref={scroller}
         className="tree"
@@ -515,21 +518,50 @@ function ConnectedTree({ store }: { store: WorkspaceStore }) {
                 key={entry.path}
                 className="tree-row"
                 style={style}
-                draggable={!dir}
                 aria-expanded={dir ? open : undefined}
                 aria-current={store.space.selected?.path === entry.path ? "true" : undefined}
                 title={entry.path + (entry.symlink_target ? " → " + entry.symlink_target : "")}
-                onDragStart={(e) => {
-                  if (dir) return;
-                  e.dataTransfer.setData("application/x-lightty-path", entry.path);
-                  e.dataTransfer.effectAllowed = "copy";
+                onPointerDown={(e) => {
+                  if (!e.isPrimary || e.button !== 0) return;
+                  drag.current = null;
+                  if (dir || !store.inspectorOpen || !store.active?.canvas) return;
+                  // 保留终端接收 Windows 文件的原生拖放，树内文件用指针捕获跨栏移动。
+                  drag.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                }}
+                onPointerMove={(e) => {
+                  const d = drag.current;
+                  if (!d || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                  if (!d.moved && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 5) return;
+                  const label = dragLabel.current!;
+                  if (!d.moved) {
+                    d.moved = true;
+                    label.textContent = entry.name;
+                    label.hidden = false;
+                  }
+                  label.style.transform = `translate(${e.clientX + 12}px, ${e.clientY + 12}px)`;
+                }}
+                onPointerUp={(e) => {
+                  if (!drag.current?.moved || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+                  const { clientX: x, clientY: y } = e;
+                  document.elementFromPoint(x, y)?.dispatchEvent(
+                    new CustomEvent("lightty:tree-drop", { bubbles: true, detail: { path: entry.path, x, y } }),
+                  );
+                }}
+                onLostPointerCapture={() => {
+                  if (dragLabel.current) dragLabel.current.hidden = true;
                 }}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (e.detail && drag.current?.moved) return;
                   store.run(store.select(entry));
                 }}
                 onContextMenu={(e) => context(e, entry)}
                 onKeyDown={(e) => {
+                  const id = drag.current?.pointerId;
+                  if (e.key === "Escape" && id !== undefined && e.currentTarget.hasPointerCapture(id)) {
+                    e.currentTarget.releasePointerCapture(id);
+                  }
                   if (e.key === "F2") store.run(store.rename(entry));
                   if (e.key === "Delete") store.run(store.remove(entry));
                 }}

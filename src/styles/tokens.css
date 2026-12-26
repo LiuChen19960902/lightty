@@ -996,6 +996,23 @@ aside {
   overflow-anchor: none;
   padding: 4px 0;
 }
+.tree-drag-label {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 100;
+  pointer-events: none;
+  max-width: 280px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--text);
+}
 .tree-row {
   height: 28px;
   line-height: 28px;

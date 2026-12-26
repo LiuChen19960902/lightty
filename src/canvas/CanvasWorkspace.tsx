@@ -6,7 +6,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type DragEvent,
   type InputHTMLAttributes,
   type TextareaHTMLAttributes,
 } from "react";
@@ -1573,29 +1572,19 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
     [store],
   );
 
-  const onDragOver = useCallback((e: DragEvent) => {
-    if (e.dataTransfer.types.includes("application/x-lightty-path")) {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    function drop(event: Event) {
+      const { path, x, y } = (event as CustomEvent<{ path: string; x: number; y: number }>).detail;
+      const pos = rf.screenToFlowPosition({ x, y });
+      if (isVideoPath(path)) addNode("video", { path }, pos, basename(path));
+      else if (isImagePath(path)) addNode("image", { path }, pos, basename(path));
+      else addNode("prompt", { text: path }, pos, basename(path));
     }
-  }, []);
-
-  const onDrop = useCallback(
-    (e: DragEvent) => {
-      const droppedPath = e.dataTransfer.getData("application/x-lightty-path");
-      if (!droppedPath) return;
-      e.preventDefault();
-      const pos = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
-      if (isVideoPath(droppedPath)) {
-        addNode("video", { path: droppedPath }, pos, basename(droppedPath));
-      } else if (isImagePath(droppedPath)) {
-        addNode("image", { path: droppedPath }, pos, basename(droppedPath));
-      } else {
-        addNode("prompt", { text: droppedPath }, pos, basename(droppedPath));
-      }
-    },
-    [rf, addNode],
-  );
+    stage.addEventListener("lightty:tree-drop", drop);
+    return () => stage.removeEventListener("lightty:tree-drop", drop);
+  }, [rf, addNode]);
 
   const mcpSnippet = useMemo(
     () =>
@@ -1754,7 +1743,7 @@ function CanvasInner({ store, tab }: { store: WorkspaceStore; tab: Tab }) {
           </div>
         )}
 
-        <div ref={stageRef} className="canvas-stage" onDragOver={onDragOver} onDrop={onDrop}>
+        <div ref={stageRef} className="canvas-stage">
           <ReactFlow
             nodes={nodes}
             edges={edges}
