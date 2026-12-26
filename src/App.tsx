@@ -146,14 +146,14 @@ function Info({ tab }: { tab: Tab }) {
         {meta.status === "too_large" && t.limitPrefix(sizeLabel(meta.limit_bytes))}
       </span>
       <div>
-        {tab.preview === "image" && (
+        {(tab.preview === "image" || tab.preview === "video") && (
           <button
             onClick={() => {
               tab.mode = "preview";
               store.changed();
             }}
           >
-            {t.previewImage}
+            {tab.preview === "video" ? t.previewVideo : t.previewImage}
           </button>
         )}
         {!store.space.remote && (

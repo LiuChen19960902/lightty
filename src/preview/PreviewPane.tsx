@@ -91,6 +91,15 @@ export function PreviewPane({ store, tab }: { store: WorkspaceStore; tab: Tab })
           {tab.preview === "html" && <HtmlPreview src={src} title={t.htmlLivePreview} />}
           {tab.preview === "svg" && <SvgSplitPreview {...image} />}
           {tab.preview === "image" && <ImagePreview {...image} />}
+          {tab.preview === "video" && (
+            <video
+              src={src}
+              controls
+              preload="metadata"
+              aria-label={basename(file)}
+              onError={() => setError(t.videoLoadFailed)}
+            />
+          )}
           {tab.preview === "markdown" && (
             <Suspense fallback={null}>
               <MarkdownPreview key={tab.rev} url={session.url} text={tab.text} external={external} />

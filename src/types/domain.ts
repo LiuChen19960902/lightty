@@ -63,7 +63,7 @@ export type TextLoad = TextMetadata &
     | { status: "lossy_non_utf8"; preview_content: string }
     | { status: "binary" | "too_large" }
   );
-export type PreviewKind = "html" | "svg" | "image" | "markdown";
+export type PreviewKind = "html" | "svg" | "image" | "video" | "markdown";
 export type PreviewSession = { token: string; url: string; preview_root: string };
 export type ViewMode = "edit" | "split" | "preview";
 export type TabId = number;

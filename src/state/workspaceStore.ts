@@ -1,5 +1,6 @@
 import { Text } from "@codemirror/state";
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { isVideoPath } from "../canvas/types.ts";
 import { loadLang, msg, type Lang } from "../i18n.ts";
 import type {
   DirCacheEntry,
@@ -214,6 +215,7 @@ export function previewKind(path: string): PreviewKind | undefined {
   if (["html", "htm"].includes(ext)) return "html";
   if (["md", "markdown", "mdx"].includes(ext)) return "markdown";
   if (ext === "svg") return "svg";
+  if (isVideoPath(path)) return "video";
   if (["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "avif"].includes(ext)) return "image";
 }
 

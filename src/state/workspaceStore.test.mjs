@@ -323,6 +323,26 @@ test("only Markdown defaults to split view; HTML, SVG, and images default to pre
   assert.equal(s.active.mode, "edit");
 });
 
+test("从文件树打开二进制和超出编辑上限的视频直接预览，普通二进制文件不进入播放器", async () => {
+  const binary = { result: "text_loaded", status: "binary", size: 62581, mtime_ns: "1" };
+  const large = { result: "text_loaded", status: "too_large", size: 40609466, limit_bytes: 5242880, mtime_ns: "2" };
+  const { connect } = spacesFixture({
+    "/workspace/示例.MP4": large,
+    "/workspace/clip.webm": binary,
+    "/workspace/clip.mp4.bin": binary,
+  });
+  const store = await connect();
+  for (const path of ["/workspace/示例.MP4", "/workspace/clip.webm"]) {
+    await store.select({ path, kind: "file" });
+    assert.equal(store.active.path, path);
+    assert.equal(store.active.preview, "video");
+    assert.equal(store.active.mode, "preview");
+  }
+  await store.select({ path: "/workspace/clip.mp4.bin", kind: "file" });
+  assert.equal(store.active.preview, undefined);
+  assert.equal(store.active.mode, "edit");
+});
+
 test("initial output replenishes credit after bind, batches ACKs by threshold and timer, and stops on dispose", async () => {
   const acks = [];
   const io = createTransport(
@@ -382,7 +402,7 @@ test("large pastes chunk serially at 64 KiB without losing binary or UTF-8 bytes
   assert.equal(chunks.length, 4);
 });
 
-function spacesFixture() {
+function spacesFixture(files = {}) {
   const saved = new Map(),
     calls = [];
   Object.defineProperty(globalThis, "localStorage", {
@@ -400,7 +420,7 @@ function spacesFixture() {
         if (r.op === "list_dir")
           return { entries: [{ path: r.path + "/src", name: "src", kind: "directory" }] };
         if (r.op === "read_text_file")
-          return { status: "utf8", content: r.path, line_ending: "lf", size: 2, mtime_ns: "1" };
+          return files[r.path] ?? { status: "utf8", content: r.path, line_ending: "lf", size: 2, mtime_ns: "1" };
         return { result: "ack" };
       },
     },

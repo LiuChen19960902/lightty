@@ -1294,6 +1294,13 @@ kbd {
   border: 0;
   background: #ffffff;
 }
+.preview > video {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  object-fit: contain;
+  background: #000;
+}
 .image-controls {
   justify-content: flex-end;
   flex-wrap: wrap;
