@@ -41,6 +41,7 @@ Lightty puts a native Linux terminal front and center, paired with a collapsible
 ### 2. Local WSL2 & Remote Mosh / SSH Project Spaces
 - **Project Spaces**: Each space preserves its own root path, expanded tree state, open tabs, terminals, and inspector state.
 - **Decoupled Remote Dual-Plane**: Interactive shells run over `Mosh + tmux` or `SSH`, while remote file trees, editing, Git review, and streaming previews run over an independent SSH channel using the same embedded `wsl-helper`. Disconnects preserve dirty editors and notify explicitly — **no background reconnect loops**.
+- **Download from an SSH or Mosh workspace** by right-clicking a file in the tree and choosing **Download to PC…**. For a folder, choose **Download as ZIP…**. Pick a destination in the Windows save dialog. The tree footer shows progress and lets you cancel or reveal the finished file. Lightty uses the existing SSH connection and builds the ZIP locally. Archives include ordinary hidden files and empty folders. The completion message counts skipped symlinks, special files and protected entries such as `.env` and `.ssh`. If a name is unsafe or ambiguous on Windows, the archive fails without replacing your existing file.
 
 ### 3. Fast File Tree, Lossless Editing, Git Diff, Infinite Canvas & Isolated Preview
 - **Bounded File Watching**: Virtualized tree + `NonRecursive` `inotify` watches (capped at 256 directories, 150 ms debounce) — never recursively scans `/mnt/*` or `node_modules`.
