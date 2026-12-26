@@ -1,5 +1,5 @@
 use crate::fs_ops::at;
-use protocol::HelperError;
+use protocol::{HelperError, sensitive_path};
 use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
 use std::fs::{self, File};
 use std::path::{Component, Path};
@@ -10,48 +10,23 @@ fn forbidden() -> HelperError {
     }
 }
 
-fn sensitive(path: &Path) -> bool {
-    let mut git = false;
-    for part in path.iter() {
-        let name = part.as_encoded_bytes();
-        if matches!(
-            name,
-            b".ssh"
-                | b".gnupg"
-                | b".aws"
-                | b".kube"
-                | b".docker"
-                | b".env"
-                | b".netrc"
-                | b".npmrc"
-                | b".pypirc"
-        ) || (name.starts_with(b".env.") && name != b".env.example")
-            || (git && name == b"config")
-        {
-            return true;
-        }
-        git = name == b".git";
-    }
-    false
-}
-
 pub fn open(root: &Path, relative: &str) -> Result<(File, u64), HelperError> {
     let path = Path::new(relative);
     if relative.contains('\0')
         || path.is_absolute()
         || path.components().any(|c| c == Component::ParentDir)
-        || sensitive(&root.join(path))
+        || sensitive_path(&root.join(path))
     {
         return Err(forbidden());
     }
     let root = fs::canonicalize(root).map_err(at(root))?;
     let requested = root.join(path);
-    if sensitive(&requested) {
+    if sensitive_path(&requested) {
         return Err(forbidden());
     }
     let target = fs::canonicalize(&requested).map_err(at(&requested))?;
     let inside = target.strip_prefix(&root).map_err(|_| forbidden())?;
-    if sensitive(&target) || inside.as_os_str().is_empty() {
+    if sensitive_path(&target) || inside.as_os_str().is_empty() {
         return Err(forbidden());
     }
     // Open only the canonicalized in-root path to prevent post-validation symlink swaps.

@@ -19,6 +19,7 @@ tauri = { version = "2", features = [] }
 tokio = { version = "1", features = ["rt-multi-thread", "io-util", "process", "net", "sync", "time", "macros"] }
 tokio-util = { version = "0.7", features = ["io-util"] }
 url = "2"
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -33,9 +34,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 winreg = "0.56"
-
-[dev-dependencies]
-tempfile = "3"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

@@ -22,3 +22,29 @@ pub mod types;
 pub use frame::*;
 pub use remote::*;
 pub use types::*;
+
+/// 预览和下载共用同一套受保护路径规则。
+pub fn sensitive_path(path: &std::path::Path) -> bool {
+    let mut git = false;
+    for part in path.iter() {
+        let name = part.as_encoded_bytes();
+        if matches!(
+            name,
+            b".ssh"
+                | b".gnupg"
+                | b".aws"
+                | b".kube"
+                | b".docker"
+                | b".env"
+                | b".netrc"
+                | b".npmrc"
+                | b".pypirc"
+        ) || (name.starts_with(b".env.") && name != b".env.example")
+            || (git && name == b"config")
+        {
+            return true;
+        }
+        git = name == b".git";
+    }
+    false
+}

@@ -7,6 +7,7 @@ mod commands {
     }
 }
 mod distro_discovery;
+mod download;
 mod external_launch;
 mod helper_client;
 mod host_bridge;
