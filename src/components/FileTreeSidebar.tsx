@@ -7,6 +7,10 @@ import {
   ChevronRight,
   ChevronsDownUp,
   Copy,
+  Download,
+  CircleCheck,
+  CircleAlert,
+  X,
   FilePlus2,
   FolderOpen,
   FolderPlus,
@@ -21,7 +25,7 @@ import {
   Trash2,
   type LucideIcon,
 } from "lucide-react";
-import { basename, parent, isDir, type WorkspaceStore } from "../state/workspaceStore";
+import { basename, parent, isDir, sizeLabel, type WorkspaceStore } from "../state/workspaceStore";
 import { FileIcon, FolderTypeIcon } from "./FileIcons";
 import { Bookmarks } from "./TopToolbar";
 import type { DirEntryItem, GitChangeItem } from "../types/domain";
@@ -87,6 +91,9 @@ function TreeMenu({
       {directory && item(Star, store.stars.includes(path) ? t.removeBookmark : t.bookmarkFolder, () => store.star(path))}
       <hr />
       {item(Copy, t.copyPosixPath, () => navigator.clipboard.writeText(path))}
+      {store.canDownload(entry) && item(Download, directory ? t.downloadFolder : t.downloadFile, () =>
+        store.startDownload(entry),
+      )}
       {!store.space.remote && item(Copy, t.copyWindowsUncPath, () => navigator.clipboard.writeText(unc))}
       {item(SquareTerminal, t.openInWindowsTerminal, () => store.externalTerminal())}
       {!store.space.remote && item(FolderOpen, t.showInExplorer, () => store.reveal(path, directory))}
@@ -103,7 +110,65 @@ function TreeMenu({
 
 const ROW = 28;
 export function FileTreeSidebar({ store }: { store: WorkspaceStore }) {
-  if (store.online) return <ConnectedTree store={store} />;
+  return (
+    <>
+      {store.online ? <ConnectedTree store={store} /> : <DisconnectedTree store={store} />}
+      <DownloadBar store={store} />
+    </>
+  );
+}
+
+function DownloadBar({ store }: { store: WorkspaceStore }) {
+  const { download: job, downloading, t } = store;
+  if (!job) return null;
+  const done = job.status === "done";
+  const failed = job.status === "failed";
+  const Icon = done ? CircleCheck : failed ? CircleAlert : Download;
+  const action = downloading ? t.cancel : t.close;
+  const percent = job.total ? Math.floor(job.written * 100 / job.total) : 0;
+  return (
+    <section className={"download-bar " + job.status} aria-label={job.name}>
+      <div className="download-heading">
+        <Icon />
+        <strong title={job.name}>{job.name}</strong>
+        {job.status === "running" && job.total > 0 && <span>{percent}%</span>}
+        <button
+          disabled={job.status === "cancelling"}
+          title={action}
+          aria-label={action}
+          onClick={() => downloading ? store.run(store.cancelDownload()) : store.dismissDownload()}
+        >
+          <X />
+        </button>
+      </div>
+      {job.status === "running" && (
+        <>
+          <progress aria-label={job.name} value={job.written} max={job.total || 1} />
+          <div className="download-stats">
+            <span>{sizeLabel(job.written)} / {sizeLabel(job.total)}</span>
+            {job.speed > 0 && <span>{sizeLabel(job.speed)}/s</span>}
+          </div>
+        </>
+      )}
+      <div role="status">
+        {job.status === "preparing" && t.downloadPreparing}
+        {job.status === "cancelling" && t.downloadCancelling}
+        {failed && <span className="download-error">{t.downloadFailed} · {job.error}</span>}
+        {done && (
+          <>
+            <div className="download-stats">
+              <span>{t.downloadSaved}</span>
+              <button onClick={() => store.run(store.showDownload())}>{t.showDownload}</button>
+            </div>
+            {job.skipped > 0 && <div>{t.downloadSkipped(job.skipped)}</div>}
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function DisconnectedTree({ store }: { store: WorkspaceStore }) {
   const status = store.connection;
   const { t } = store;
   return (

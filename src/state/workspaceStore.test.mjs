@@ -1990,3 +1990,100 @@ test("canvas IME guard buffers pinyin composition, blocks external clobber, and 
   assert.equal(shouldIsolateCanvasKeyEvent({ target: divTarget, key: "Process", keyCode: 229, isComposing: true }), true);
   assert.equal(shouldIsolateCanvasKeyEvent({ target: divTarget, key: "Delete", isComposing: false }), false);
 });
+
+test("tree download is available for online SSH and Mosh files and folders only", async () => {
+  const store = await remoteFixture().connect();
+  const file = { path: "/src/a.dat", name: "a.dat", kind: "file" };
+  assert.equal(store.canDownload(file), false);
+  for (const transport of ["mosh", "ssh"]) {
+    store.createRemote(transport === "mosh" ? "home" : "office", transport, "/src");
+    assert.equal(store.canDownload(file), false);
+    await settle();
+    assert.equal(store.canDownload(file), true);
+    assert.equal(store.canDownload({ path: "/src/docs", kind: "directory" }), true);
+    assert.equal(store.canDownload({ ...file, kind: "symlink_file" }), false);
+    assert.equal(store.canDownload({ ...file, kind: "other" }), false);
+    store.onDisconnected(store.space.target);
+    assert.equal(store.canDownload(file), false);
+  }
+});
+
+test("a Mosh folder download keeps its host across a space switch and shows the saved ZIP name", async () => {
+  const s = await remoteFixture().connect();
+  s.createRemote("home", "mosh", "/srv");
+  await settle();
+  const ipc = window.__TAURI_INTERNALS__;
+  ipc.transformCallback = () => 1;
+  const original = ipc.invoke;
+  let resolveSave;
+  ipc.invoke = async (cmd, args) => {
+    if (cmd !== "download_remote") return original(cmd, args);
+    assert.equal(args.target, "ssh://Ubuntu2/home");
+    assert.equal(args.path, "/srv/照片 01");
+    args.on_progress.onmessage({ written: 16, total: 80, skipped: 1 });
+    return new Promise(resolve => { resolveSave = resolve; });
+  };
+  const folder = { path: "/srv/照片 01", name: "照片 01", kind: "directory" };
+  const pending = s.startDownload(folder);
+  assert.equal(s.download?.name, "照片 01.zip");
+  assert.equal(s.download.written, 16);
+  assert.equal(s.download.total, 80);
+  assert.equal(s.canDownload(folder), false);
+  s.switchSpace(s.spaces[0]);
+  resolveSave({ name: "相册.zip", written: 80, total: 80, skipped: 1 });
+  await pending;
+  assert.equal(s.download.status, "done");
+  assert.equal(s.download.name, "相册.zip");
+  assert.equal(s.download.skipped, 1);
+});
+
+test("failed download shows the error and permits retry without reconnecting", async () => {
+  const fixture = remoteFixture();
+  const s = await fixture.connect();
+  s.createRemote("home", "ssh", "/srv");
+  await settle();
+  const ipc = window.__TAURI_INTERNALS__;
+  ipc.transformCallback = () => 2;
+  const original = ipc.invoke;
+  ipc.invoke = async (cmd, args) => {
+    if (cmd !== "download_remote") return original(cmd, args);
+    throw "Helper connection interrupted";
+  };
+  const file = { path: "/srv/media.mp4", kind: "file" };
+  await s.startDownload(file);
+  assert.equal(s.download.status, "failed");
+  assert.match(s.download.error, /interrupted/);
+  assert.equal(s.canDownload(file), true);
+  assert.equal(fixture.attempts(), 1);
+});
+
+test("cancelling a download waits for cleanup and ignores late progress", async () => {
+  const s = await remoteFixture().connect();
+  s.createRemote("home", "mosh", "/remote");
+  await settle();
+  const ipc = window.__TAURI_INTERNALS__;
+  ipc.transformCallback = () => 3;
+  const original = ipc.invoke;
+  let active, finish, cancelled;
+  ipc.invoke = async (cmd, args) => {
+    if (cmd === "download_remote") {
+      active = args;
+      return new Promise(resolve => { finish = resolve; });
+    }
+    if (cmd === "cancel_download") {
+      cancelled = args.id;
+      return;
+    }
+    return original(cmd, args);
+  };
+  const task = s.startDownload({ path: "/remote/片段.mp4", kind: "file" });
+  await s.cancelDownload();
+  assert.equal(cancelled, active.id);
+  active.on_progress.onmessage({ written: 100, total: 200, skipped: 0 });
+  assert.equal(s.download.status, "cancelling");
+  assert.equal(s.downloading, true);
+  finish(null);
+  await task;
+  assert.equal(s.download, undefined);
+  assert.equal(s.downloading, false);
+});

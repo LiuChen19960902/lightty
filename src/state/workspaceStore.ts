@@ -1,5 +1,5 @@
 import { Text } from "@codemirror/state";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { loadLang, msg, type Lang } from "../i18n.ts";
 import type {
   DirCacheEntry,
@@ -298,6 +298,15 @@ function loadRecentServiceUrls(): string[] {
 }
 
 export type SettingsTab = "rail" | "media" | "workbench";
+
+type DownloadProgress = { written: number; total: number; skipped: number };
+type DownloadJob = DownloadProgress & {
+  id: number;
+  name: string;
+  status: "preparing" | "running" | "cancelling" | "done" | "failed";
+  error?: string;
+  speed: number;
+};
 
 export class WorkspaceStore {
   private revision = 0;
@@ -1892,6 +1901,83 @@ export class WorkspaceStore {
         ? { path: this.space.selected.path, is_dir: isDir(this.space.selected) }
         : null,
     });
+  }
+  private downloadId = 0;
+  download?: DownloadJob;
+
+  async startDownload(entry?: DirEntryItem) {
+    if (!this.canDownload(entry)) return;
+    const target = this.space.target;
+    const path = entry?.path ?? this.root;
+    const job: DownloadJob = {
+      id: ++this.downloadId,
+      name: basename(path) + (entry?.kind === "file" ? "" : ".zip"),
+      status: "preparing",
+      written: 0,
+      total: 0,
+      skipped: 0,
+      speed: 0,
+    };
+    this.download = job;
+    this.changed();
+    let start: number | undefined;
+    const progress = new Channel<DownloadProgress>((update) => {
+      if (this.download !== job || !this.downloading || job.status === "cancelling") return;
+      const now = performance.now();
+      start ??= now;
+      Object.assign(job, update);
+      job.status = "running";
+      job.speed = (update.written * 1000) / Math.max(now - start, 1);
+      this.changed();
+    });
+    try {
+      const saved = await invoke<(DownloadProgress & { name: string }) | null>("download_remote", {
+        id: job.id,
+        target,
+        path,
+        on_progress: progress,
+      });
+      if (saved) Object.assign(job, saved, { status: "done" });
+      else this.download = undefined;
+    } catch (e) {
+      job.status = "failed";
+      job.error = describe(e);
+    }
+    this.changed();
+  }
+
+  showDownload() {
+    return invoke("show_download");
+  }
+
+  dismissDownload() {
+    if (this.downloading) return;
+    this.download = undefined;
+    this.changed();
+  }
+
+  async cancelDownload() {
+    const job = this.download;
+    if (!job || !this.downloading || job.status === "cancelling") return;
+    const before = job.status;
+    job.status = "cancelling";
+    this.changed();
+    try {
+      await invoke("cancel_download", { id: job.id });
+    } catch (e) {
+      if (job.status === "cancelling") job.status = before;
+      this.changed();
+      throw e;
+    }
+  }
+
+  get downloading() {
+    return !!this.download && this.download.status !== "done" && this.download.status !== "failed";
+  }
+
+  canDownload(entry?: DirEntryItem) {
+    return !this.downloading && !!this.space.remote && this.online &&
+      (entry ? entry.kind === "file" || entry.kind === "directory" : this.root !== "/");
   }
   reveal(path: string, is_dir = false) {
     if (this.space.remote) return Promise.reject(new Error(this.t.errRemoteNoUnc));
