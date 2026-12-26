@@ -4,9 +4,11 @@
 
 <h1 align="center">Lightty</h1>
 
+<p align="center"><strong>An agent workbench never has to be bloated.</strong></p>
+
 <p align="center">
   A lightweight, terminal-first Windows desktop workbench for <strong>WSL2 + <code>herdr</code> + Mosh / SSH</strong>.<br />
-  Portable single-file binary (<code>~8.3 MiB</code>) with runtime <strong>EN / 中文</strong> UI switching that keeps your native terminal first-class and adds only the essentials around it.
+  Portable single-file binary (<code>~8.6 MiB</code>) with runtime <strong>EN / 中文</strong> UI switching that keeps your native terminal first-class and adds only the essentials around it.
 </p>
 
 ---
