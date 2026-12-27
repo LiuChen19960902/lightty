@@ -160,7 +160,7 @@ function projectSpace(
     expandedDirs: new Set(),
     rows: [],
     treeOffset: 0,
-    showHidden: false,
+    showHidden: true,
     followFocus,
     sidebarView: "files",
     gitLoading: false,

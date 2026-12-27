@@ -578,6 +578,35 @@ function remoteFixture() {
   };
   return api;
 }
+test("目录树默认显示点文件和点目录，手动隐藏后仍能浏览普通文件", async () => {
+  const { connect } = remoteFixture();
+  const ipc = window.__TAURI_INTERNALS__;
+  const invoke = ipc.invoke;
+  ipc.invoke = async (cmd, args) => {
+    const r = args.request;
+    if (cmd !== "helper_request" || r?.op !== "list_dir") return invoke(cmd, args);
+    const names = r.path.endsWith("/.config") ? [".local.json"] : [".config", ".env", "README.md"];
+    const entries = names.map((name) => ({
+      name, path: r.path + "/" + name, kind: name === ".config" ? "directory" : "file",
+      is_hidden: name !== "README.md", size: 0, mtime_ns: "1", readonly: false, symlink_target: null,
+    }));
+    return { result: "dir_list", entries: entries.filter((e) => r.include_hidden || !e.is_hidden) };
+  };
+  const store = await connect();
+  const names = () => store.space.rows.map((r) => r.entry?.name);
+  await settle();
+  assert.deepEqual(names(), [".config", ".env", "README.md"]);
+  await store.select(store.space.rows[0].entry);
+  assert.deepEqual(names(), [".config", ".local.json", ".env", "README.md"]);
+  store.space.showHidden = false;
+  await store.refresh();
+  assert.deepEqual(names(), ["README.md"]);
+
+  store.createRemote("home", "mosh", "/srv");
+  await settle();
+  assert.deepEqual(names(), [".config", ".env", "README.md"]);
+});
+
 test("Herdr focus events follow the file tree per target, pause when locked, sync on unlock, and keep open tabs", async () => {
   const { connect } = remoteFixture();
   const s = await connect();
