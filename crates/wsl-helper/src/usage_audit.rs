@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 const STORE_VERSION: i32 = 4;
-const CURRENT_RISK_VERSION: i32 = 4;
+const CURRENT_RISK_VERSION: i32 = 5;
 const MAX_PARAM_CHARS: usize = 24_000;
 const MAX_ERROR_SNIPPETS: usize = 280;
 
@@ -344,27 +344,49 @@ fn new_empty_store() -> Store {
     }
 }
 
-fn load_store(cfg: &AuditConfig) -> Store {
+fn session_id_from_rel(rel: &str) -> String {
+    let parts: Vec<&str> = rel.split('/').collect();
+    if rel.contains("/subagents/") && parts.len() >= 4 {
+        parts[1].to_owned()
+    } else {
+        let base = Path::new(rel)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(rel);
+        base.strip_suffix(".jsonl").unwrap_or(base).to_owned()
+    }
+}
+
+fn load_store(cfg: &AuditConfig) -> (Store, bool) {
     let Some(mut st) = load_json::<Store>(&cfg.store_path) else {
-        return new_empty_store();
+        return (new_empty_store(), false);
     };
     if st.version != STORE_VERSION {
-        return new_empty_store();
+        return (new_empty_store(), false);
     }
+    let mut risk_migrated = false;
     if st.risk_version != CURRENT_RISK_VERSION {
         let projects_dir = cfg.claude_dir.join("projects");
-        let all_exist = st
-            .files
-            .keys()
-            .all(|rel| projects_dir.join(rel).exists());
-        if all_exist {
-            st.files.clear();
-            st.tool_calls.clear();
-            st.tool_order.clear();
+        let mut existing_rels = Vec::new();
+        let mut missing_sids = BTreeSet::new();
+        for rel in st.files.keys() {
+            if projects_dir.join(rel).exists() {
+                existing_rels.push(rel.clone());
+            } else {
+                missing_sids.insert(session_id_from_rel(rel));
+            }
         }
+        for rel in existing_rels {
+            st.files.remove(&rel);
+        }
+        st.tool_calls
+            .retain(|_, tc| missing_sids.contains(&tc.session_id));
+        st.tool_order
+            .retain(|id| st.tool_calls.contains_key(id));
         st.risk_version = CURRENT_RISK_VERSION;
+        risk_migrated = true;
     }
-    st
+    (st, risk_migrated)
 }
 
 fn walk_jsonl_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -714,7 +736,7 @@ fn parse_claude_jsonl(
 
 pub fn collect(cfg: &AuditConfig) -> DashboardPayload {
     let started = Instant::now();
-    let mut store = load_store(cfg);
+    let (mut store, risk_migrated) = load_store(cfg);
 
     let claude_changed =
         scan_claude_projects(&cfg.claude_dir, cfg.browser_wrapper.as_deref(), &mut store);
@@ -726,7 +748,7 @@ pub fn collect(cfg: &AuditConfig) -> DashboardPayload {
     );
 
     store.updated_at_unix = now_unix();
-    if (claude_changed || sb_changed) && !cfg.store_path.as_os_str().is_empty() {
+    if (risk_migrated || claude_changed || sb_changed) && !cfg.store_path.as_os_str().is_empty() {
         let _ = save_json_atomic(&cfg.store_path, &store);
     }
 
@@ -1354,5 +1376,61 @@ mod tests {
         assert_eq!(isolated_payload.sing_box_alerts[0].kind, "non_compliant_outbound");
         assert!((isolated_payload.overview.payback_ratio - 2.0).abs() < 0.01);
         assert_eq!(isolated_payload.overview.payback_months, 1);
+    }
+
+    #[test]
+    fn risk_version_upgrade_rescores_existing_files_even_when_one_historical_file_is_missing() {
+        let tmp = tempdir().unwrap();
+        let claude_dir = tmp.path().join(".claude");
+        let proj = claude_dir.join("projects/-home-alex-work");
+        fs::create_dir_all(&proj).unwrap();
+        let live_jsonl = proj.join("live-sess.jsonl");
+        let gone_jsonl = proj.join("gone-sess.jsonl");
+        fs::write(
+            &live_jsonl,
+            concat!(
+                r#"{"type":"assistant","timestamp":"2026-12-20T00:01:00Z","sessionId":"live-sess","cwd":"/home/alex/work","message":{"id":"m1","model":"claude-opus-4-6","usage":{"input_tokens":10,"output_tokens":10},"content":[{"type":"tool_use","id":"t-live","name":"Bash","input":{"command":"cat > /tmp/s.py <<'E'\nfrom playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    p.chromium.launch(executable_path=shutil.which('google-chrome'))\nE"}}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            &gone_jsonl,
+            concat!(
+                r#"{"type":"assistant","timestamp":"2026-12-19T00:01:00Z","sessionId":"gone-sess","cwd":"/home/alex/work","message":{"id":"m0","model":"claude-opus-4-6","usage":{"input_tokens":5,"output_tokens":5},"content":[{"type":"tool_use","id":"t-gone","name":"Read","input":{"file_path":"/home/alex/work/README.md"}}]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+
+        let store_path = tmp.path().join("audit-store.json");
+        let cfg = AuditConfig {
+            claude_dir,
+            singbox_log: None,
+            singbox_expected_tag: None,
+            browser_wrapper: Some("/home/alex/.local/bin/chromium".into()),
+            monthly_fixed_cost_usd: None,
+            store_path: store_path.clone(),
+        };
+        let first = collect(&cfg);
+        assert_eq!(first.overview.total_tool_calls, 2);
+        assert_eq!(first.overview.high_risk_count, 0);
+
+        // Simulate a stale v4 store with a false-positive High on t-live AND gone-sess.jsonl removed from disk.
+        fs::remove_file(&gone_jsonl).unwrap();
+        let mut raw_store: Value = serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
+        raw_store["riskVersion"] = Value::from(4);
+        raw_store["toolCalls"]["t-live"]["riskLevel"] = Value::from("high");
+        raw_store["toolCalls"]["t-live"]["riskTags"] = serde_json::json!(["browser_bypass"]);
+        fs::write(&store_path, serde_json::to_string(&raw_store).unwrap()).unwrap();
+
+        let upgraded = collect(&cfg);
+        assert_eq!(upgraded.overview.total_tool_calls, 2);
+        assert_eq!(upgraded.overview.high_risk_count, 0);
+        let live_tc = upgraded.tool_calls.iter().find(|t| t.id == "t-live").unwrap();
+        assert_eq!(live_tc.risk_level, RiskLevel::Medium);
+        assert_eq!(live_tc.risk_tags, vec!["browser"]);
+        let persisted: Value = serde_json::from_str(&fs::read_to_string(&store_path).unwrap()).unwrap();
+        assert_eq!(persisted["riskVersion"], Value::from(CURRENT_RISK_VERSION));
     }
 }

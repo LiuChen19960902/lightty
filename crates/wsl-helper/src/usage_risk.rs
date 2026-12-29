@@ -273,13 +273,80 @@ fn has_browser_launch(text: &str) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
-fn is_browser_probe(text: &str) -> bool {
-    if find_word_literal(text, "--version").is_some() {
+const WRAPPER_BIN_NAMES: [&str; 4] = [
+    "google-chrome-stable",
+    "chromium-browser",
+    "google-chrome",
+    "chromium",
+];
+
+fn is_configured_wrapper_path(path: &str, expected: &str) -> bool {
+    if path == expected {
         return true;
     }
-    let trimmed = text.trim_start();
+    let Some((exp_dir, _)) = expected.rsplit_once('/') else {
+        return false;
+    };
+    if exp_dir.is_empty() {
+        return false;
+    }
+    let Some((p_dir, p_name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    if !WRAPPER_BIN_NAMES.contains(&p_name) {
+        return false;
+    }
+    p_dir == exp_dir
+        || (exp_dir.ends_with("/.local/bin")
+            && matches!(p_dir, "~/.local/bin" | "$HOME/.local/bin"))
+}
+
+fn split_shell_clauses(text: &str) -> Vec<&str> {
+    let bytes = text.as_bytes();
+    let mut clauses = Vec::new();
+    let mut start = 0usize;
+    let mut quote: u8 = 0;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if quote != 0 {
+            if b == b'\\' && quote == b'"' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == quote {
+                quote = 0;
+            }
+        } else if b == b'#'
+            && (i == 0
+                || bytes[i - 1].is_ascii_whitespace()
+                || matches!(bytes[i - 1], b';' | b'|' | b'&' | b'\n'))
+        {
+            clauses.push(&text[start..i]);
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            start = i + 1;
+        } else if matches!(b, b'\'' | b'"') {
+            quote = b;
+        } else if matches!(b, b';' | b'|' | b'&' | b'\n') {
+            clauses.push(&text[start..i]);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if start <= bytes.len() {
+        clauses.push(&text[start..]);
+    }
+    clauses
+}
+
+fn is_probe_clause(trimmed: &str) -> bool {
     let bytes = trimmed.as_bytes();
-    for cmd in ["ls", "which", "type", "file", "stat", "readlink", "cat"] {
+    for cmd in [
+        "ls", "which", "type", "file", "stat", "readlink", "cat", "head", "tail", "grep",
+        "egrep", "fgrep", "rg", "find", "fd", "echo", "printf",
+    ] {
         let pat = cmd.as_bytes();
         if bytes.len() >= pat.len()
             && eq_ascii_ignore_case(&bytes[..pat.len()], pat)
@@ -300,7 +367,31 @@ fn is_browser_probe(text: &str) -> bool {
             return true;
         }
     }
-    false
+    (find_word_literal(trimmed, "--version").is_some()
+        || find_word_literal(trimmed, "--help").is_some())
+        && find_word_literal(trimmed, "-c").is_none()
+        && find_word_literal(trimmed, "-e").is_none()
+}
+
+fn is_browser_probe(text: &str) -> bool {
+    if text.contains("<<") {
+        return false;
+    }
+    let mut saw_browser_clause = false;
+    for clause in split_shell_clauses(text) {
+        let trimmed = clause.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !has_browser_keyword(trimmed) && find_bypass_browser_path(trimmed).is_none() {
+            continue;
+        }
+        saw_browser_clause = true;
+        if !is_probe_clause(trimmed) {
+            return false;
+        }
+    }
+    saw_browser_clause
 }
 
 /// Match `executable_?[Pp]ath\s*[=:]\s*` and return the starting index of the following value.
@@ -365,19 +456,9 @@ fn has_exec_path_var(text: &str) -> bool {
     false
 }
 
-fn find_bypass_browser_path(text: &str) -> Option<&str> {
+fn find_system_browser_path_pos(text: &str) -> Option<(usize, &str)> {
     let bytes = text.as_bytes();
     let mut best = None;
-    // .cache/ms-playwright
-    let cache_pat = b".cache/ms-playwright";
-    if bytes.len() >= cache_pat.len() {
-        for i in 0..=bytes.len() - cache_pat.len() {
-            if eq_ascii_ignore_case(&bytes[i..i + cache_pat.len()], cache_pat) {
-                pick_earliest(&mut best, Some((i, &text[i..i + cache_pat.len()])));
-                break;
-            }
-        }
-    }
     // /(usr/bin|opt/google/chrome)/(google-chrome|chromium)[a-z0-9_.-]*
     for prefix in [
         "/usr/bin/google-chrome",
@@ -405,6 +486,27 @@ fn find_bypass_browser_path(text: &str) -> Option<&str> {
             }
         }
     }
+    best
+}
+
+fn find_system_browser_path(text: &str) -> Option<&str> {
+    find_system_browser_path_pos(text).map(|(_, s)| s)
+}
+
+fn find_bypass_browser_path(text: &str) -> Option<&str> {
+    let bytes = text.as_bytes();
+    let mut best = None;
+    // .cache/ms-playwright
+    let cache_pat = b".cache/ms-playwright";
+    if bytes.len() >= cache_pat.len() {
+        for i in 0..=bytes.len() - cache_pat.len() {
+            if eq_ascii_ignore_case(&bytes[i..i + cache_pat.len()], cache_pat) {
+                pick_earliest(&mut best, Some((i, &text[i..i + cache_pat.len()])));
+                break;
+            }
+        }
+    }
+    pick_earliest(&mut best, find_system_browser_path_pos(text));
     best.map(|(_, s)| s)
 }
 
@@ -437,19 +539,103 @@ fn find_launch_calls(text: &str) -> Vec<&str> {
     calls
 }
 
-fn has_wrapper_ref(text: &str) -> bool {
+fn has_path_token_end(bytes: &[u8], end: usize) -> bool {
+    end >= bytes.len() || (!is_word_byte(bytes[end]) && bytes[end] != b'-')
+}
+
+fn find_which_wrapper_bin(text: &str) -> Option<&'static str> {
     let bytes = text.as_bytes();
-    for pat in [b".local/bin/chromium".as_slice(), b".local/bin/google-chrome"] {
-        if bytes.len() < pat.len() {
-            continue;
+    let needle = b"which";
+    if bytes.len() < needle.len() + 4 {
+        return None;
+    }
+    let mut i = 0usize;
+    while i + needle.len() < bytes.len() {
+        if &bytes[i..i + needle.len()] == needle && has_left_boundary(bytes, i) {
+            let mut j = i + needle.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && matches!(bytes[j], b'\'' | b'"') {
+                    let q = bytes[j];
+                    let start = j + 1;
+                    let mut end = start;
+                    while end < bytes.len() && bytes[end] != q {
+                        end += 1;
+                    }
+                    if end < bytes.len() {
+                        let arg = &text[start..end];
+                        let mut k = end + 1;
+                        while k < bytes.len() && bytes[k].is_ascii_whitespace() {
+                            k += 1;
+                        }
+                        if k < bytes.len()
+                            && matches!(bytes[k], b')' | b',')
+                            && let Some(&matched) = WRAPPER_BIN_NAMES.iter().find(|&&w| w == arg)
+                        {
+                            return Some(matched);
+                        }
+                    }
+                }
+            }
         }
-        for i in 0..=bytes.len() - pat.len() {
-            if &bytes[i..i + pat.len()] == pat && has_right_boundary(bytes, i + pat.len()) {
-                return true;
+        i += 1;
+    }
+    None
+}
+
+fn find_wrapper_ref(text: &str, expected: &str) -> Option<String> {
+    if text.contains(expected) {
+        return Some(expected.to_owned());
+    }
+    let bytes = text.as_bytes();
+    let exp_dir = expected
+        .rsplit_once('/')
+        .map(|(d, _)| d)
+        .filter(|d| !d.is_empty());
+
+    if let Some(dir) = exp_dir {
+        for bin in WRAPPER_BIN_NAMES {
+            let candidate = format!("{dir}/{bin}");
+            let pat = candidate.as_bytes();
+            if bytes.len() >= pat.len() {
+                for i in 0..=bytes.len() - pat.len() {
+                    if &bytes[i..i + pat.len()] == pat && has_path_token_end(bytes, i + pat.len()) {
+                        return Some(candidate);
+                    }
+                }
             }
         }
     }
-    false
+
+    for bin in WRAPPER_BIN_NAMES {
+        let rel = format!(".local/bin/{bin}");
+        let pat = rel.as_bytes();
+        if bytes.len() >= pat.len() {
+            for i in 0..=bytes.len() - pat.len() {
+                if &bytes[i..i + pat.len()] == pat && has_path_token_end(bytes, i + pat.len()) {
+                    return Some(match exp_dir {
+                        Some(dir) if dir.ends_with("/.local/bin") => format!("{dir}/{bin}"),
+                        _ => expected.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    if let Some(dir) = exp_dir
+        && dir.ends_with("/.local/bin")
+        && let Some(bin) = find_which_wrapper_bin(text)
+    {
+        return Some(format!("{dir}/{bin}"));
+    }
+
+    None
 }
 
 fn find_network_cli(text: &str) -> Option<&str> {
@@ -660,11 +846,28 @@ pub fn evaluate_tool_risk_with_wrapper(
                 }
             }
 
-            if has_browser_keyword(cmd) {
-                if let Some(ep) = find_exec_path(cmd) {
+            if has_browser_keyword(cmd) || find_system_browser_path(cmd).is_some() {
+                if is_browser_probe(cmd) {
+                    add_tag(
+                        "browser",
+                        RiskLevel::Medium,
+                        "Read-only browser/Playwright environment probe".into(),
+                    );
+                } else if let Some(expected) = browser_wrapper
+                    && let Some(sm) = find_system_browser_path(cmd)
+                {
+                    chromium_path = sm.to_owned();
+                    add_tag(
+                        "browser_bypass",
+                        RiskLevel::High,
+                        format!(
+                            "Invoked non-wrapper system browser path directly ({sm}); expected {expected}"
+                        ),
+                    );
+                } else if let Some(ep) = find_exec_path(cmd) {
                     chromium_path = ep.to_owned();
                     if let Some(expected) = browser_wrapper {
-                        if chromium_path != expected {
+                        if !is_configured_wrapper_path(&chromium_path, expected) {
                             add_tag(
                                 "browser_bypass",
                                 RiskLevel::High,
@@ -688,17 +891,17 @@ pub fn evaluate_tool_risk_with_wrapper(
                         );
                     }
                 } else if let Some(expected) = browser_wrapper
-                    && (cmd.contains(expected) || has_wrapper_ref(cmd))
+                    && let Some(matched) = find_wrapper_ref(cmd, expected)
                 {
-                    chromium_path = expected.to_owned();
+                    chromium_path = matched;
                     add_tag(
                         "browser",
                         RiskLevel::Medium,
                         format!("Referenced configured browser wrapper ({expected})"),
                     );
-                } else if browser_wrapper.is_some()
-                    && cmd.to_ascii_lowercase().contains("google-chrome")
-                    && !is_browser_probe(cmd)
+                } else if let Some(expected) = browser_wrapper
+                    && !expected.contains("/.local/bin/")
+                    && find_word_literal(cmd, "google-chrome").is_some()
                 {
                     add_tag(
                         "browser_bypass",
@@ -776,7 +979,7 @@ pub fn evaluate_tool_risk_with_wrapper(
                         );
                     } else if let Some(ep) = find_exec_path(body) {
                         chromium_path = ep.to_owned();
-                        if chromium_path != expected {
+                        if !is_configured_wrapper_path(&chromium_path, expected) {
                             add_tag(
                                 "browser_bypass",
                                 RiskLevel::High,
@@ -788,11 +991,11 @@ pub fn evaluate_tool_risk_with_wrapper(
                             add_tag(
                                 "browser",
                                 RiskLevel::Medium,
-                                format!("Wrote Playwright script (points to {expected})"),
+                                format!("Wrote Playwright script (points to {chromium_path})"),
                             );
                         }
-                    } else if body.contains(expected) || has_wrapper_ref(body) {
-                        chromium_path = expected.to_owned();
+                    } else if let Some(matched) = find_wrapper_ref(body, expected) {
+                        chromium_path = matched;
                         add_tag(
                             "browser",
                             RiskLevel::Medium,
@@ -1081,5 +1284,85 @@ mod tests {
             None,
         );
         assert_eq!(open_eval.level, RiskLevel::Medium);
+    }
+
+    #[test]
+    fn evaluate_local_bin_wrapper_aliases_and_probes_without_false_positive_bypass() {
+        let local_wrapper = Some("/home/alex/.local/bin/chromium");
+        let cases = [
+            (
+                "sibling google-chrome symlink in .local/bin is medium browser",
+                "Bash",
+                json!({"command": "cat > look.mjs <<'EOF'\nimport { chromium } from 'playwright';\nconst browser = await chromium.launch({ executablePath: '/home/alex/.local/bin/google-chrome' });\nEOF"}),
+                RiskLevel::Medium,
+                "browser",
+                Some("/home/alex/.local/bin/google-chrome"),
+            ),
+            (
+                "write script pointing to sibling google-chrome-stable wrapper is medium browser",
+                "Write",
+                json!({"file_path": "/tmp/look.mjs", "content": "import { chromium } from 'playwright';\nconst browser = await chromium.launch({ executablePath: '/home/alex/.local/bin/google-chrome-stable' });"}),
+                RiskLevel::Medium,
+                "browser",
+                Some("/home/alex/.local/bin/google-chrome-stable"),
+            ),
+            (
+                "shutil.which('google-chrome') heredoc resolves to .local/bin wrapper",
+                "Bash",
+                json!({"command": "cat > /tmp/shot.py <<'E'\nimport shutil\nfrom playwright.sync_api import sync_playwright\nwith sync_playwright() as p:\n    b = p.chromium.launch(executable_path=shutil.which('google-chrome'))\nE\nuv run --no-project --with playwright python /tmp/shot.py"}),
+                RiskLevel::Medium,
+                "browser",
+                Some("/home/alex/.local/bin/google-chrome"),
+            ),
+            (
+                "compound read-only shell probe with quoted pipe and ms-playwright ls is medium browser",
+                "Bash",
+                json!({"command": "# Check browser automation\ncd /home/alex/work/app; grep -n -E \"playwright|chromium|executablePath\" scripts/check.mjs | head -20; ls ~/.cache/ms-playwright 2>/dev/null | head; which google-chrome chromium 2>/dev/null"}),
+                RiskLevel::Medium,
+                "browser",
+                None,
+            ),
+            (
+                "direct /usr/bin/google-chrome invocation in Bash is still high risk bypass",
+                "Bash",
+                json!({"command": "/usr/bin/google-chrome --headless https://example.com"}),
+                RiskLevel::High,
+                "browser_bypass",
+                Some("/usr/bin/google-chrome"),
+            ),
+            (
+                "probe chained with real /opt/google/chrome launch is still high risk bypass",
+                "Bash",
+                json!({"command": "which google-chrome && /opt/google/chrome/google-chrome --headless https://example.com"}),
+                RiskLevel::High,
+                "browser_bypass",
+                Some("/opt/google/chrome/google-chrome"),
+            ),
+            (
+                "non-wrapper executablePath in Bash is still high risk bypass",
+                "Bash",
+                json!({"command": "node -e \"chromium.launch({ executablePath: '/opt/custom/chrome' })\""}),
+                RiskLevel::High,
+                "browser_bypass",
+                Some("/opt/custom/chrome"),
+            ),
+        ];
+
+        for (name, tool, input, want_level, want_tag, want_path) in cases {
+            let eval = evaluate_tool_risk_with_wrapper(tool, &map(input), local_wrapper);
+            assert_eq!(
+                eval.level, want_level,
+                "{name}: got level={:?} tags={:?} reasons={:?}",
+                eval.level, eval.tags, eval.reasons
+            );
+            assert!(
+                eval.tags.iter().any(|t| t == want_tag),
+                "{name}: expected tag {want_tag:?} in {:?}",
+                eval.tags
+            );
+            if let Some(p) = want_path {
+                assert_eq!(eval.chromium_path, p, "{name}: unexpected chromium_path");
+            }
+        }
     }
 }
